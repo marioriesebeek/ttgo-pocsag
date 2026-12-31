@@ -1,0 +1,1277 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>POCSAG Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;600&family=VT323&display=swap" rel="stylesheet">
+<style>
+/* Instrument-panel greys around one pager LCD. Amber = transmit, green = receive. */
+:root{
+  --panel:#dfe2de; --panel-2:#ecefeb; --edge:#b9beb8; --ink:#22282b; --ink-2:#5b6468;
+  --lcd:#a7b593; --lcd-2:#9aa986; --lcd-ink:#1d2a17; --lcd-dim:#4c5d3f;
+  --tx:#d9961a; --rx:#2f9a48; --bad:#b8322a; --focus:#2b6cb0;
+  --diag:#d4d8d3;
+  --font:"Barlow",system-ui,sans-serif; --cond:"Barlow Condensed","Barlow",sans-serif; --pix:"VT323",ui-monospace,monospace;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --panel:#1d2224; --diag:#181c1e; --panel-2:#252b2e; --edge:#3a4246; --ink:#e3e7e4; --ink-2:#9aa3a6;
+  --lcd:#8c9a78; --lcd-2:#7f8d6c; --lcd-ink:#141d10; --lcd-dim:#3c4a31; --focus:#7fb0ea;
+}}
+:root[data-theme="dark"]{
+  --panel:#1d2224; --diag:#181c1e; --panel-2:#252b2e; --edge:#3a4246; --ink:#e3e7e4; --ink-2:#9aa3a6;
+  --lcd:#8c9a78; --lcd-2:#7f8d6c; --lcd-ink:#141d10; --lcd-dim:#3c4a31; --focus:#7fb0ea;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--panel);color:var(--ink);font:16px/1.45 var(--font)}
+button,input,select{font:inherit;color:inherit}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+
+.top{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:14px 20px;border-bottom:1px solid var(--edge)}
+.top h1{margin:0;font:600 1.5rem/1 var(--cond);letter-spacing:.02em}
+.top .board{color:var(--ink-2);font-size:.95rem}
+.top .spacer{flex:1}
+.led{width:10px;height:10px;border-radius:50%;background:var(--edge);display:inline-block;vertical-align:middle;margin-right:6px}
+.led.on{background:var(--rx);box-shadow:0 0 6px var(--rx)}
+.led.tx{background:var(--tx);box-shadow:0 0 8px var(--tx)}
+
+.btn{border:1px solid var(--edge);background:var(--panel-2);padding:7px 14px;border-radius:4px;cursor:pointer}
+.btn:hover{border-color:var(--ink-2)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.btn.primary{background:var(--ink);color:var(--panel);border-color:var(--ink)}
+.btn.tx{background:var(--tx);border-color:var(--tx);color:#1b1404;font-weight:600}
+.btn.small{padding:4px 10px;font-size:.9rem}
+/* Board section: Save across the top, the two clear buttons side by side below */
+.board-btns{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.board-btns .wide{grid-column:1 / -1}
+.board-btns .btn{padding-left:8px;padding-right:8px;white-space:nowrap}
+
+.wrap{display:grid;grid-template-columns:330px minmax(0,1fr);gap:0;min-height:calc(100vh - 62px)}
+.side{border-right:1px solid var(--edge);padding:8px 20px 24px;overflow:auto}
+.main{padding:20px;display:flex;flex-direction:column;gap:16px;min-width:0}
+
+.side section{padding:16px 0;border-bottom:1px solid var(--edge)}
+.side section:last-child{border-bottom:0}
+.side h2{margin:0 0 10px;font:600 1.15rem/1.2 var(--cond)}
+label{display:block;font-size:.88rem;color:var(--ink-2);margin:8px 0 3px}
+input[type=text],input[type=number],input[type=password],select{width:100%;padding:7px 9px;border:1px solid var(--edge);border-radius:4px;background:var(--panel-2)}
+.row{display:flex;gap:8px;align-items:end}
+.row > *{flex:1}
+.row > .btn{flex:0 0 auto}
+.row.row-wrap{flex-wrap:wrap}
+.hint{font-size:.85rem;color:var(--ink-2);margin:6px 0 0}
+.counter{float:right;font-variant-numeric:tabular-nums}
+/* send form footer: hints on the left, Transmit on the right */
+.tx-foot{display:flex;align-items:center;gap:12px;margin-top:10px}
+.tx-foot .tx-hints{flex:1;min-width:0}
+.tx-foot .hint{margin:0}
+.tx-foot .hint + .hint{margin-top:3px}
+.tx-foot .btn{flex:none}
+/* info icon with a tooltip on hover, or on tap / keyboard focus */
+label:has(.info){position:relative;white-space:nowrap}   /* tooltip anchored to the label start */
+.row label:has(.info){width:0;overflow:visible}           /* in a row: don't widen the column */
+.info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;
+  margin-left:5px;border:1px solid var(--ink-2);border-radius:50%;font:600 10px/1 var(--font);color:var(--ink-2);
+  cursor:help;vertical-align:1px;user-select:none}
+.info:hover,.info:focus{color:var(--ink);border-color:var(--ink);outline:none}
+.info::after{content:attr(data-tip);position:absolute;left:0;top:calc(100% + 4px);z-index:20;width:max-content;
+  max-width:min(260px,70vw);padding:8px 10px;border:1px solid var(--edge);border-radius:6px;background:var(--panel-2);
+  color:var(--ink);font:400 .82rem/1.4 var(--font);white-space:normal;box-shadow:0 4px 14px rgba(0,0,0,.18);
+  opacity:0;visibility:hidden;transition:opacity .12s;pointer-events:none}
+.info:hover::after,.info:focus::after{opacity:1;visibility:visible}
+.counter.over{color:var(--bad)}
+.check{display:flex;align-items:center;gap:8px;margin-top:10px;color:var(--ink)}
+
+.freq{font:600 2.1rem/1 var(--cond);font-variant-numeric:tabular-nums;letter-spacing:.01em}
+.freq small{font:500 1rem var(--cond);color:var(--ink-2);margin-left:4px}
+.corr{color:var(--ink-2);font-variant-numeric:tabular-nums;margin:4px 0 10px}
+.tune{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.tune .btn{padding:7px 0;font-variant-numeric:tabular-nums}
+/* calibration: a recessed service panel, deliberately quieter than the main controls */
+.diag{margin:18px 0 6px;border:1px dashed var(--edge);border-radius:6px;background:var(--diag);color:var(--ink-2);font-size:.92rem}
+.diag + .diag{margin-top:8px}
+.diag summary{cursor:pointer;padding:9px 12px;display:flex;justify-content:space-between;align-items:baseline;gap:10px;list-style:none}
+.diag summary::-webkit-details-marker{display:none}
+.diag-title{font:600 1rem/1.2 var(--cond);color:var(--ink-2);white-space:nowrap;flex:none}
+.diag-title::before{content:"\25B8";display:inline-block;width:1em;transition:transform .15s}
+.diag[open] .diag-title::before{transform:rotate(90deg)}
+/* status dot in a section header: green = on and working, amber = on but not (yet) working, ring = off */
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-left:8px;vertical-align:1px;
+  border:1px solid transparent;box-sizing:border-box}
+.dot.ok{background:var(--rx);box-shadow:0 0 5px var(--rx)}
+.dot.wait{background:var(--tx);box-shadow:0 0 5px var(--tx)}
+.dot.off{border-color:var(--ink-2);opacity:.55}
+.diag-sum{font-variant-numeric:tabular-nums;font-size:.85rem;text-align:right;min-width:0}
+.diag-body{padding:4px 12px 12px;border-top:1px dashed var(--edge)}
+.diag .freq{font-size:1.45rem;color:var(--ink);margin-top:8px}
+.diag .corr{margin-bottom:8px}
+.diag .btn{background:transparent;font-size:.9rem}
+.diag label{font-size:.82rem}
+.diag input[type=number]{background:transparent}
+.diag .btn.cw{border-color:var(--tx)}
+.diag-sub{font:600 .95rem/1.2 var(--cond);color:var(--ink-2);margin:14px 0 2px}
+.meter-row{display:flex;align-items:center;gap:10px;margin-top:12px}
+.meter-val{font-variant-numeric:tabular-nums;color:var(--ink)}
+.meter{height:10px;border:1px solid var(--edge);border-radius:3px;overflow:hidden;margin-top:8px}
+.meter-fill{height:100%;width:0;background:var(--rx);transition:width .2s}
+.dirty{color:var(--tx);font-size:.88rem;margin-top:8px;display:none}
+.dirty.show{display:block}
+
+/* the pager */
+.pager{background:var(--lcd);color:var(--lcd-ink);border-radius:10px;border:3px solid var(--ink);
+  box-shadow:inset 0 2px 0 rgba(255,255,255,.25),inset 0 -12px 24px rgba(0,0,0,.08);
+  padding:14px 18px;flex:1;min-height:320px;display:flex;flex-direction:column;min-width:0}
+.pager-head{display:flex;justify-content:space-between;gap:12px;font:1.35rem/1 var(--pix);color:var(--lcd-dim);
+  border-bottom:2px solid var(--lcd-dim);padding-bottom:8px;margin-bottom:6px;flex-wrap:wrap}
+.pager-head button{background:none;border:0;font:inherit;color:var(--lcd-dim);cursor:pointer;padding:0}
+.pager-head button:hover{color:var(--lcd-ink)}
+.msgs{list-style:none;margin:0;padding:0;overflow:auto;flex:1;min-height:0}
+.msg{padding:10px 0;border-bottom:1px dashed var(--lcd-dim)}
+.msg-meta{font:1.2rem/1.1 var(--pix);color:var(--lcd-dim);display:flex;gap:14px;flex-wrap:wrap}
+.msg-meta .dir{color:var(--lcd-ink)}
+.msg-text{font:1.75rem/1.15 var(--pix);word-break:break-word;white-space:pre-wrap;margin-top:2px}
+/* sent pages: same layout as received, SENT tag in reverse video, slightly dimmer text */
+/* direction tag: outlined box for received, filled box for sent; same size */
+.msg-meta .dir{border:1px solid var(--lcd-ink);padding:0 5px}
+.msg.out .msg-meta .dir{background:var(--lcd-ink);color:var(--lcd)}
+.msg.out .msg-text{color:var(--lcd-dim)}
+.msg.err .msg-meta .flag{color:var(--bad)}
+.empty{font:1.5rem/1.3 var(--pix);color:var(--lcd-dim);padding:28px 0}
+/* DAPNET service RICs: dashed tag + one-line explanation under the text */
+.msg-meta .svc{border:1px dashed var(--lcd-ink);color:var(--lcd-ink);padding:0 5px;cursor:help}
+.netlist{list-style:none;margin:6px 0 0;padding:0}
+.netlist li{display:flex;align-items:center;gap:8px;padding:5px 0;border-bottom:1px dashed var(--edge)}
+.netlist .net-info{flex:1;min-width:0;display:flex;flex-direction:column}
+.netlist .net-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
+.netlist .net-note{font-size:.78rem;color:var(--ink-2)}
+.netlist .net-note.on{color:var(--ok, #0ca30c);font-weight:600}
+.netlist .btn{padding:2px 9px;font-size:.82rem}
+.netlist .empty-net{color:var(--ink-2);font-size:.85rem;border:0}
+.msg-raw{font:1.15rem/1.2 var(--pix);color:var(--lcd-dim);opacity:.7;word-break:break-all;white-space:pre-wrap;margin-top:2px}
+.diag a{color:var(--focus)}
+.msg-hint{font:1.05rem/1.2 var(--pix);color:var(--lcd-dim);margin-top:3px}
+.msg.new{animation:blink .5s steps(1) 3}
+@keyframes blink{50%{background:var(--lcd-2)}}
+
+details.console{border:1px solid var(--edge);border-radius:6px;background:var(--panel-2)}
+details.console summary{cursor:pointer;padding:9px 14px;font-weight:500}
+.log{height:min(220px, 28vh);overflow:auto;margin:0;padding:8px 14px;font:13px/1.4 ui-monospace,Consolas,monospace;
+  border-top:1px solid var(--edge);white-space:pre-wrap;word-break:break-all}
+.log .ev{color:var(--ink-2)} .log .out{color:var(--focus)} .log .e{color:var(--bad)}
+.console form{display:flex;gap:8px;padding:8px 14px;border-top:1px solid var(--edge)}
+.console input{font-family:ui-monospace,Consolas,monospace}
+
+.banner{margin:16px 20px 0;padding:12px 16px;border:1px solid var(--bad);border-radius:6px;color:var(--ink);display:none}
+.banner.show{display:block}
+.toast{position:fixed;right:20px;bottom:20px;background:var(--ink);color:var(--panel);padding:10px 16px;border-radius:6px;
+  opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;max-width:min(420px,calc(100vw - 40px))}
+.toast.show{opacity:1;transform:none}
+.toast.bad{background:var(--bad);color:#fff}
+
+fieldset{border:0;margin:0;padding:0;min-width:0}
+fieldset:disabled{opacity:.55}
+
+/* Wide screens: the page is exactly one window tall. The controls column scrolls on its own;
+   on the right the pager takes whatever height the serial console leaves, and its message
+   list scrolls inside it. Below a usable pager height the right column scrolls instead. */
+@media (min-width:821px){
+  body{height:100vh;height:100dvh;display:flex;flex-direction:column;overflow:hidden}
+  .top,.banner{flex:none}
+  .wrap{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+  .side{min-height:0}
+  .main{min-height:0;overflow:auto}
+  .pager{flex:1 1 0;min-height:240px}
+  details.console{flex:none}
+}
+@media (max-width:820px){
+  .wrap{grid-template-columns:1fr}
+  .side{border-right:0;border-bottom:1px solid var(--edge);padding:4px 16px 16px}
+  .main{padding:16px;order:-1}
+  .pager{min-height:260px;height:65vh;height:65dvh;flex:none}   /* fixed: the list scrolls inside */
+  .top{padding:12px 16px}
+  .msg-text{font-size:1.5rem}
+}
+@media (prefers-reduced-motion:reduce){.msg.new{animation:none}.diag-title::before{transition:none}.meter-fill{transition:none}.toast{transition:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <h1>POCSAG Console</h1>
+  <span class="board" id="board">No board connected</span>
+  <span class="spacer"></span>
+  <span id="linkState"><span class="led" id="led"></span><span id="linkText">Offline</span></span>
+  <button class="btn primary" id="connectBtn">Connect USB</button>
+  <button class="btn" id="bleBtn">Connect Bluetooth</button>
+  <button class="btn primary" id="wifiBtn" hidden>Connect WiFi</button>
+</header>
+<div class="banner" id="noSerial">This browser can't talk to the board over USB or Bluetooth. Open this page in Chrome or Edge.</div>
+
+<div class="wrap">
+  <aside class="side">
+    <fieldset id="controls" disabled>
+    <section aria-labelledby="h-send">
+      <h2 id="h-send">Send a page</h2>
+      <form id="txForm">
+        <div class="row">
+          <div><label for="txRic">RIC</label><input type="text" id="txRic" inputmode="numeric" list="ricList" autocomplete="off" required value="111111"></div>
+          <div><label for="txKind">Type</label>
+            <select id="txKind"><option value="a">Text</option><option value="n">Numeric</option><option value="t">Tone only</option></select></div>
+        </div>
+        <datalist id="ricList"></datalist>
+        <label for="txText">Message <span class="counter" id="txCount">0 / 80</span></label>
+        <input type="text" id="txText" maxlength="240" autocomplete="off" placeholder="Message text">
+        <div class="tx-foot">
+          <div class="tx-hints"><p class="hint" id="txHint"></p><p class="hint" id="txAir"></p></div>
+          <button class="btn tx" id="txBtn" type="submit">Transmit</button>
+        </div>
+      </form>
+    </section>
+
+
+    <section aria-labelledby="h-rx">
+      <h2 id="h-rx">Receiver</h2>
+      <form id="ricForm" class="row">
+        <div><label for="ricIn">Own RIC</label><input type="text" id="ricIn" inputmode="numeric"></div>
+        <button class="btn" type="submit">Apply</button>
+      </form>
+      <form id="groupForm" class="row">
+        <div><label for="groupIn">Group RICs, <span id="groupCount">0 of 8</span></label><input type="text" id="groupIn" inputmode="numeric" autocomplete="off"></div>
+        <button class="btn" type="submit" id="groupAdd">Add</button>
+      </form>
+      <ul id="groupList" class="netlist"></ul>
+      <label class="check"><input type="checkbox" id="monIn"> Show pages for every RIC</label>
+      <label class="check"><input type="checkbox" id="beepIn"> Beep in this browser for tone pages</label>
+      <label for="bwIn">Receive filter width<span class="info" tabindex="0" role="note" id="bwInfo"
+        data-tip="Narrower filters hear weaker pages, but the frequency has to be calibrated. The signal itself is about 12 kHz wide."
+        aria-label="Narrower filters hear weaker pages, but the frequency has to be calibrated. The signal itself is about 12 kHz wide.">i</span></label>
+      <select id="bwIn"></select>
+    </section>
+
+    <section aria-labelledby="h-pwr">
+      <h2 id="h-pwr">Transmitter</h2>
+      <form id="callForm" class="row">
+        <div><label for="callIn">Callsign</label><input type="text" id="callIn" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false"></div>
+        <button class="btn" type="submit">Set</button>
+      </form>
+      <label class="check"><input type="checkbox" id="autoIdIn"> Put my callsign in front of text pages</label>
+      <form id="pwrForm" class="row">
+        <div><label for="pwrIn">Output power, dBm<span class="info" tabindex="0" role="note" id="pwrInfo"
+          data-tip="Chip output. Modules with an external PA add their own gain." aria-label="Chip output. Modules with an external PA add their own gain.">i</span></label><input type="number" id="pwrIn"></div>
+        <button class="btn" type="submit">Apply</button>
+        <button class="btn" type="button" id="pwrMax">Max</button>
+      </form>
+      <form id="txmaxForm" class="row">
+        <div><label for="txmaxIn">Transmit time limit, seconds<span class="info" tabindex="0" role="note"
+          data-tip="Pages that would take longer are refused, and a stuck transmitter is switched off." aria-label="Pages that would take longer are refused, and a stuck transmitter is switched off.">i</span></label><input type="number" id="txmaxIn"></div>
+        <button class="btn" type="submit">Apply</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="h-dev">
+      <h2 id="h-dev">Board</h2>
+      <div class="board-btns">
+        <button class="btn wide" id="saveBtn" type="button">Save settings to board</button>
+        <button class="btn wide" id="logClearBtn" type="button" title="Forget the received pages stored on the board">Clear stored pages</button>
+      </div>
+      <p class="dirty" id="dirty">Changes are active but not saved. They'll be lost when the board resets.</p>
+      <details class="diag" id="dapBox">
+        <summary><span class="diag-title">DAPNET<span class="dot" id="dapDot" role="img" aria-label="unknown"></span></span><span class="diag-sum" id="dapSum">not connected</span></summary>
+        <div class="diag-body">
+          <label class="check"><input type="checkbox" id="dapIn"> Relay pages from DAPNET</label>
+          <p class="hint" id="dapState" aria-live="polite"></p>
+          <form id="dapForm" class="row row-wrap" style="margin-top:10px">
+            <div><label for="dnameIn">Transmitter name</label><input type="text" id="dnameIn" autocomplete="off" spellcheck="false" autocapitalize="none"></div>
+            <div><label for="dkeyIn">Auth key</label><input type="password" id="dkeyIn" autocomplete="new-password" placeholder="unchanged"></div>
+            <button class="btn" type="submit">Set</button>
+          </form>
+          <form id="dsrvForm" class="row" style="margin-top:10px">
+            <div><label for="dsrvIn">Server</label><input type="text" id="dsrvIn" autocomplete="off" spellcheck="false"></div>
+            <button class="btn" type="submit">Set server</button>
+          </form>
+          <p class="hint">Use the transmitter name and auth key DAPNET gave you for this transmitter, not your user login. Pages go out only in the time slots DAPNET assigns. Save settings to keep them.</p>
+        </div>
+      </details>
+      <details class="diag" id="wifiBox">
+        <summary><span class="diag-title">WiFi<span class="dot" id="wifiDot" role="img" aria-label="unknown"></span></span><span class="diag-sum" id="wifiSum">not connected</span></summary>
+        <div class="diag-body">
+          <p class="hint" style="margin-top:6px">Networks the board may join, for DAPNET and the web console. It joins the strongest known network in range.</p>
+          <ul class="netlist" id="netList"></ul>
+          <form id="wifiForm" class="row row-wrap" style="margin-top:8px">
+            <div><label for="wssidIn">Network name (SSID)</label><input type="text" id="wssidIn" autocomplete="off" spellcheck="false" maxlength="32"></div>
+            <div><label for="wpassIn">Password</label><input type="password" id="wpassIn" autocomplete="new-password" maxlength="63" placeholder="empty = open network"></div>
+            <button class="btn" type="submit" id="wifiAddBtn">Add</button>
+          </form>
+          <p class="hint" id="wifiState" aria-live="polite"></p>
+        </div>
+      </details>
+      <details class="diag" id="bleBox">
+        <summary><span class="diag-title">Bluetooth<span class="dot" id="bleDot" role="img" aria-label="unknown"></span></span><span class="diag-sum" id="bleSum">not connected</span></summary>
+        <div class="diag-body">
+          <label class="check"><input type="checkbox" id="bleIn"> Bluetooth console</label>
+          <p class="hint" id="bleHint">Pair from a phone with the PIN shown on the board's display.</p>
+          <form id="pinForm" class="row">
+            <div><label for="pinIn">Bluetooth PIN, 6 digits</label><input type="text" id="pinIn" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="unchanged"></div>
+            <button class="btn" type="submit">Set PIN</button>
+          </form>
+          <div class="row" style="margin-top:8px"><button class="btn small" id="forgetBtn" type="button">Forget paired phones</button></div>
+        </div>
+      </details>
+      <details class="diag" id="webBox">
+        <summary><span class="diag-title">Web console<span class="dot" id="webDot" role="img" aria-label="unknown"></span></span><span class="diag-sum" id="webSum">not connected</span></summary>
+        <div class="diag-body">
+          <label class="check"><input type="checkbox" id="webIn"> Serve this console from the board over WiFi</label>
+          <p class="hint" id="webState" aria-live="polite"></p>
+          <form id="webLoginForm" class="row row-wrap" style="margin-top:10px">
+            <div><label for="webUserIn">Login name</label><input type="text" id="webUserIn" autocomplete="off" spellcheck="false" autocapitalize="none" maxlength="32"></div>
+            <div><label for="webPassIn">Password</label><input type="password" id="webPassIn" autocomplete="new-password" maxlength="63" placeholder="unchanged"></div>
+            <button class="btn" type="submit">Set</button>
+          </form>
+          <label class="check"><input type="checkbox" id="webApIn"> Open the board's own WiFi when no known network is in range</label>
+          <p class="hint" id="webApHint">Network name is the board's Bluetooth name, its password is the web password; the console is then at http://192.168.4.1/. It closes after 10 minutes if nobody connects.</p>
+          <p class="hint">Plain HTTP: the password travels unencrypted over the local network. USB and Bluetooth aren't available in a page served by the board; it talks to the board over WiFi.</p>
+        </div>
+      </details>
+
+      <details class="diag" id="dispBox">
+        <summary><span class="diag-title">Display and LED</span><span class="diag-sum" id="dispSum">not connected</span></summary>
+        <div class="diag-body">
+          <label for="fontIn">OLED text size<span class="info" tabindex="0" role="note"
+            data-tip="Small: 25 characters per line. Medium: 16. Large: 18, bigger and easier to read from a distance."
+            aria-label="Small: 25 characters per line. Medium: 16. Large: 18, bigger and easier to read from a distance.">i</span></label>
+          <div class="row">
+            <select id="fontIn">
+              <option value="0">Small, 9 lines</option>
+              <option value="1">Medium, 8 lines</option>
+              <option value="2">Large, 5 lines</option>
+            </select>
+            <button class="btn" id="clsBtn" type="button">Clear OLED</button>
+          </div>
+          <label class="check"><input type="checkbox" id="ledIn"> Blink the board LED on send, receive and heartbeat</label>
+        </div>
+      </details>
+
+      <details class="diag" id="calib">
+        <summary><span class="diag-title">Calibration</span><span class="diag-sum" id="calSum">not connected</span></summary>
+        <div class="diag-body">
+          <p class="hint">Service tools. Send a carrier, measure it with an SDR or a frequency counter, then correct the offset.</p>
+          <div class="freq" id="effFreq">—<small>MHz</small></div>
+          <div class="corr" id="corrText">Correction —</div>
+          <div class="tune" role="group" aria-label="Adjust correction">
+            <button class="btn" data-tune="-1000" type="button">−1 kHz</button>
+            <button class="btn" data-tune="-100" type="button">−100</button>
+            <button class="btn" data-tune="100" type="button">+100</button>
+            <button class="btn" data-tune="1000" type="button">+1 kHz</button>
+          </div>
+          <form id="corrForm" class="row" style="margin-top:10px">
+            <div><label for="corrIn">Correction, Hz</label><input type="number" id="corrIn" step="1"></div>
+            <button class="btn" type="submit">Set</button>
+          </form>
+          <form id="cwForm" class="row">
+            <div><label for="cwSecs">Carrier, seconds</label><input type="number" id="cwSecs" min="1" max="30" value="5"></div>
+            <button class="btn cw" type="submit" id="cwBtn">Send carrier</button>
+          </form>
+          <h3 class="diag-sub">Match another board</h3>
+          <p class="hint">Press <b>Tune to another board</b> here first, then <b>Send calibration signal</b> on the reference board within 30 s. Same channel, a few metres apart.</p>
+          <div class="row row-wrap">
+            <button class="btn" type="button" id="calSyncBtn">Tune to another board</button>
+            <button class="btn cw" type="button" id="calBeaconBtn">Send calibration signal</button>
+          </div>
+          <p class="hint" id="calStatus" aria-live="polite"></p>
+          <div class="meter-row">
+            <button class="btn" type="button" id="rssiBtn">Show live signal</button>
+            <span class="meter-val" id="rssiVal"></span>
+          </div>
+          <div class="meter" aria-hidden="true"><div class="meter-fill" id="rssiBar"></div></div>
+          <p class="hint" id="stepHint"></p>
+          <p class="hint">Corrections take effect at once; use Save settings to board to keep them.</p>
+        </div>
+      </details>
+    </section>
+
+    </fieldset>
+  </aside>
+
+  <main class="main">
+    <div class="pager" role="region" aria-label="Messages">
+      <div class="pager-head">
+        <span id="pagerStatus">NO SIGNAL</span>
+        <span id="pagerRic"></span>
+        <button type="button" id="clearMsgs" title="Remove all messages from this page">clear</button>
+      </div>
+      <ul class="msgs" id="msgs" aria-live="polite"></ul>
+    </div>
+
+    <details class="console">
+      <summary>Serial console</summary>
+      <pre class="log" id="log"></pre>
+      <form id="rawForm">
+        <input type="text" id="rawIn" placeholder="/help" autocomplete="off" aria-label="Command">
+        <button class="btn" type="submit">Send</button>
+      </form>
+    </details>
+  </main>
+</div>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+};
+
+let port = null, reader = null, writer = null, keepReading = false;
+let link = null;          // {kind:"usb"|"ble"|"wifi", write(text), close()}
+let bleDev = null, rxBuf = "", bleDec = new TextDecoder();
+let logRequested = false, logNew = 0, rssiOn = false, rssiKeep = null;
+let cfg = null, savedCfg = null, txPending = null;
+let messages = store.get("pocsag.msgs", []);
+let recentRics = store.get("pocsag.rics", []);
+
+/* ---------- UI helpers ---------- */
+function toast(text, bad){
+  const t = $("toast"); t.textContent = text; t.className = "toast show" + (bad ? " bad" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "toast", 3500);
+}
+function logLine(text, cls){
+  const el = $("log"), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 4;
+  const span = document.createElement("span"); if (cls) span.className = cls;
+  span.textContent = text + "\n"; el.appendChild(span);
+  while (el.childNodes.length > 800) el.removeChild(el.firstChild);
+  if (atEnd) el.scrollTop = el.scrollHeight;
+}
+function setLink(state){
+  const led = $("led");
+  led.className = "led" + (state === "on" ? " on" : state === "tx" ? " tx" : "");
+  $("linkText").textContent = state === "off" ? "Offline" : state === "tx" ? "Transmitting" : "Connected";
+  $("pagerStatus").textContent = state === "off" ? "NO SIGNAL" : state === "tx" ? "TX ..." : "LISTENING";
+}
+const fmtTime = ts => ts == null ? "EARLIER" :
+  (new Date(ts).toDateString() === new Date().toDateString()
+    ? new Date(ts).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit"})
+    : new Date(ts).toLocaleString([], {month:"short", day:"numeric", hour:"2-digit", minute:"2-digit"}));
+
+// RICs DAPNET uses for network services rather than personal pages (from the DAPNET core;
+// 1080 weather is a network broadcast, not defined in the core)
+const SERVICE_RICS = {
+  8:    ["ID",   "DAPNET transmitter identification: the transmitter's registered name, sent every few minutes."],
+  200:  ["TIME", "DAPNET time for Swissphone pagers (XTIME=HHMMDDMMYY, UTC)."],
+  208:  ["TIME", "DAPNET time for Swissphone pagers (XTIME=HHMMDDMMYY, local time)."],
+  216:  ["TIME", "DAPNET time for AlphaPoc pagers (yyMMddHHmm00 after the YYYYMMDDHHMMSS marker, UTC)."],
+  224:  ["TIME", "DAPNET time for AlphaPoc pagers (yyMMddHHmm00 after the YYYYMMDDHHMMSS marker, local time)."],
+  2504: ["TIME", "DAPNET time, numeric: HHMMSS DDMMYY (UTC)."],
+  1080: ["METEO", "Weather report broadcast over DAPNET."],
+  4512: ["NEWS", "DAPNET rubric (news channel) name for Skyper pagers, decoded when intact; the raw Skyper-encoded text is underneath."],
+  4520: ["NEWS", "DAPNET news item for Skyper pagers, decoded when intact; the raw Skyper-encoded text is underneath."]
+};
+
+// DAPNET time broadcasts -> readable text, or null if the text doesn't parse (e.g. bit errors).
+// 2504: "HHMMSS   DDMMYY" UTC · 200/208: "XTIME=HHMMDDMMYY" (sent twice) UTC / local
+// 216/224: "YYYYMMDDHHMMSS" + "yyMMddHHmm00" UTC / local
+function decodeTime(ric, text){
+  if (!text) return null;
+  let v = null, utc = true;
+  let m;
+  if (ric === 2504 && (m = /^(\d\d)(\d\d)(\d\d)\s+(\d\d)(\d\d)(\d\d)/.exec(text)))
+    v = {h:+m[1], mi:+m[2], s:+m[3], d:+m[4], mo:+m[5], y:2000 + +m[6]};
+  else if ((ric === 200 || ric === 208) && (m = /XTIME=(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(text))){
+    v = {h:+m[1], mi:+m[2], s:0, d:+m[3], mo:+m[4], y:2000 + +m[5]}; utc = ric === 200;
+  }
+  else if ((ric === 216 || ric === 224) && (m = /YYYYMMDDHHMMSS(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)/.exec(text))){
+    v = {y:2000 + +m[1], mo:+m[2], d:+m[3], h:+m[4], mi:+m[5], s:+m[6]}; utc = ric === 216;
+  }
+  if (!v || v.mo < 1 || v.mo > 12 || v.d < 1 || v.d > 31 || v.h > 23 || v.mi > 59 || v.s > 59) return null;
+  const t = new Date(Date.UTC(v.y, v.mo - 1, v.d, v.h, v.mi, v.s));
+  if (t.getUTCDate() !== v.d) return null;                       // e.g. 31 Feb
+  const when = t.toLocaleString(undefined, {timeZone: "UTC", weekday: "short", day: "numeric", month: "short",
+    year: "numeric", hour: "2-digit", minute: "2-digit", second: v.s || ric === 2504 || ric >= 216 ? "2-digit" : undefined});
+  if (!utc) return `${when} (DAPNET local time)`;
+  const mine = t.toLocaleTimeString(undefined, {hour: "2-digit", minute: "2-digit"});
+  return `${when} UTC (${mine} here)`;
+}
+
+// Skyper news encoding, as the DAPNET core builds it (Funkrufmaster coding):
+//   4512 rubric name: "1", char(rubric + 0x1F), "*", label with every character + 1
+//   4520 news item:        char(rubric + 0x1F), char(slot + 0x20), text with every character + 1
+// Text is German 7-bit ASCII (DIN 66003): [ \ ] { | } ~ stand for Ä Ö Ü ä ö ü ß.
+// Returns readable text, or null if the page doesn't look like that.
+function decodeSkyper(ric, text){
+  const unshift = t => [...t].map(c => String.fromCharCode(c.charCodeAt(0) - 1)).join("")
+    .replace(/[\[\\\]{|}~]/g, c => ({"[":"Ä","\\":"Ö","]":"Ü","{":"ä","|":"ö","}":"ü","~":"ß"})[c]);
+  if (!text) return null;
+  if (ric === 4512){
+    if (text.length < 3 || text[0] !== "1" || text[2] !== "*") return null;
+    const rub = text.charCodeAt(1) - 0x1F;
+    if (rub < 1 || rub > 95) return null;
+    return `Rubric ${rub}: ${unshift(text.slice(3))}`;
+  }
+  if (ric === 4520){
+    if (text.length < 2) return null;
+    const rub = text.charCodeAt(0) - 0x1F, item = text.charCodeAt(1) - 0x20;
+    if (rub < 1 || rub > 95 || item < 0 || item > 95) return null;
+    return `Rubric ${rub}, item ${item}: ${unshift(text.slice(2))}`;
+  }
+  return null;
+}
+
+function renderMsgs(newId){
+  const ul = $("msgs"); ul.textContent = "";
+  if (!messages.length){
+    const li = document.createElement("li"); li.className = "empty";
+    li.textContent = cfg ? "No pages yet. Received and sent pages appear here." : "Connect the board to start listening.";
+    ul.appendChild(li); return;
+  }
+  for (const m of messages){
+    const li = document.createElement("li");
+    li.className = "msg " + (m.dir === "tx" ? "out" : "in") + (m.err ? " err" : "") + (m.id === newId ? " new" : "");
+    const meta = document.createElement("div"); meta.className = "msg-meta";
+    const parts = [
+      ["dir", m.dir === "tx" ? "SENT" : "RECV"], ["", fmtTime(m.ts)], ["", "RIC " + m.ric],
+      SERVICE_RICS[m.ric] ? ["svc", SERVICE_RICS[m.ric][0], SERVICE_RICS[m.ric][1]] : null,
+      m.via ? ["", "via " + m.via] : null,
+      m.func != null ? ["", "F" + m.func] : null,
+      m.rssi != null ? ["", m.rssi + " dBm"] : null,
+      m.fixes ? ["", m.fixes + " corrected"] : null,
+      m.air ? ["", m.air.toFixed(1) + " s"] : null,
+      m.err ? ["flag", m.err] : null
+    ].filter(Boolean);
+    for (const [c, t, tip] of parts){
+      const s = document.createElement("span"); if (c) s.className = c; s.textContent = t;
+      if (tip) s.title = tip;
+      meta.appendChild(s);
+    }
+    const text = document.createElement("div"); text.className = "msg-text";
+    const svc = SERVICE_RICS[m.ric] && SERVICE_RICS[m.ric][0];
+    const human = svc === "TIME" ? decodeTime(m.ric, m.text) : svc === "NEWS" ? decodeSkyper(m.ric, m.text) : null;
+    text.textContent = human || (m.text ? m.text : (m.kind === "t" || m.dir === "rx" ? "♪ tone" : ""));
+    li.append(meta, text);
+    if (human){                               // the page as it was sent, fainter
+      const raw = document.createElement("div"); raw.className = "msg-raw"; raw.textContent = m.text;
+      li.appendChild(raw);
+    }
+    if (SERVICE_RICS[m.ric]){
+      const h = document.createElement("div"); h.className = "msg-hint"; h.textContent = SERVICE_RICS[m.ric][1];
+      li.appendChild(h);
+    }
+    ul.appendChild(li);
+  }
+}
+// ts: when it happened (null = before the board's last restart); quiet: no highlight
+function addMsg(m, ts, quiet){
+  m.id = Date.now() + Math.random();
+  m.ts = ts === undefined ? Date.now() : ts;
+  // keep newest first; pages with unknown time go below the dated ones
+  const t = m.ts == null ? -1 : m.ts;
+  let i = messages.findIndex(x => (x.ts == null ? -1 : x.ts) < t);
+  if (i < 0) i = messages.length;
+  messages.splice(i, 0, m);
+  if (messages.length > 300) messages.length = 300;
+  store.set("pocsag.msgs", messages); renderMsgs(quiet ? null : m.id);
+}
+function rememberRic(ric){
+  recentRics = [String(ric), ...recentRics.filter(r => r !== String(ric))].slice(0, 12);
+  store.set("pocsag.rics", recentRics); fillRics();
+}
+function fillRics(){
+  const dl = $("ricList"); dl.textContent = "";
+  for (const r of recentRics){ const o = document.createElement("option"); o.value = r; dl.appendChild(o); }
+}
+
+const cfgKey = c => c ? [c.corr, c.ric, c.mon, c.pwr, c.led, c.font, c.ble, c.call, c.autoid, c.bw, c.txmax, c.dest, c.dap, c.drev, c.web, c.webap].join("|") : "";
+function renderCfg(){
+  if (!cfg) return;
+  $("board").textContent = cfg.board + (cfg.ble && cfg.blename ? `, Bluetooth ${cfg.blename}` : "") +
+    (link ? ({ble:" (via Bluetooth)", wifi:" (via WiFi)"}[link.kind] || " (via USB)") : "");
+  if (cfg.ble !== undefined) $("bleSum").textContent = cfg.ble ? `on, ${cfg.blename}` : "off";
+  if (cfg.ble !== undefined){
+    $("bleIn").checked = !!cfg.ble;
+    $("bleHint").textContent = cfg.ble ? `Shows up as ${cfg.blename}. Pair with the PIN on the board's display.` : "Bluetooth is off.";
+  }
+  $("effFreq").innerHTML = ""; $("effFreq").append(cfg.eff.toFixed(5));
+  const sm = document.createElement("small"); sm.textContent = "MHz"; $("effFreq").appendChild(sm);
+  $("corrText").textContent = `Correction ${cfg.corr > 0 ? "+" : ""}${cfg.corr} Hz from ${cfg.freq.toFixed(4)} MHz, ${cfg.baud} bps`;
+  $("dispSum").textContent = `${["small", "medium", "large"][cfg.font ?? 1]}, LED ${cfg.led !== false ? "on" : "off"}`;
+  $("calSum").textContent = `${cfg.eff.toFixed(5)} MHz, ${cfg.corr > 0 ? "+" : ""}${cfg.corr} Hz`;
+  $("stepHint").textContent = `Tuning resolution on this board is about ${cfg.step} Hz.`;
+  if (document.activeElement !== $("corrIn")) $("corrIn").value = cfg.corr;
+  if (document.activeElement !== $("ricIn")) $("ricIn").value = cfg.ric;
+  renderGroups();
+  $("monIn").checked = !!cfg.mon;
+  $("ledIn").checked = cfg.led !== false;
+  $("fontIn").value = String(cfg.font ?? 1);
+  $("fontIn").disabled = cfg.font === undefined;              // older firmware has no /font
+  if (document.activeElement !== $("callIn")) $("callIn").value = cfg.call || "";
+  $("autoIdIn").checked = !!cfg.autoid;
+  if (Array.isArray(cfg.bws)){
+    const sel = $("bwIn"), key = cfg.bws.join(",");
+    if (sel.dataset.key !== key){
+      sel.textContent = ""; sel.dataset.key = key;
+      for (const v of cfg.bws){
+        const o = document.createElement("option"); o.value = v;
+        const total = cfg.bwss ? v * 2 : v;
+        o.textContent = `${total.toFixed(1)} kHz` + (cfg.bwss ? ` (setting ${v})` : "");
+        sel.appendChild(o);
+      }
+    }
+    sel.value = String(cfg.bws.find(v => Math.abs(v - cfg.bw) < 0.05) ?? cfg.bw);
+  }
+  if (cfg.txmax != null){
+    const t = $("txmaxIn"); t.min = cfg.txmin; t.max = cfg.txmaxmax;
+    if (document.activeElement !== t) t.value = cfg.txmax;
+  }
+  updateCount();
+  const p = $("pwrIn"); p.min = cfg.pmin; p.max = cfg.pmax;
+  if (document.activeElement !== p) p.value = cfg.pwr;
+  const mW = d => { const w = Math.pow(10, d / 10); return w < 10 ? w.toFixed(1) : Math.round(w); };
+  const pTip = `This board: ${cfg.pmin} to ${cfg.pmax} dBm. Now ${cfg.pwr} dBm, about ${mW(cfg.pwr)} mW; maximum about ${mW(cfg.pmax)} mW. ` +
+    (cfg.pnote || "Chip output. Modules with an external PA add their own gain.");
+  $("pwrInfo").dataset.tip = pTip; $("pwrInfo").setAttribute("aria-label", pTip);
+  $("pwrMax").disabled = cfg.pwr >= cfg.pmax;
+  $("pagerRic").textContent = cfg.mon ? "ALL RICS" : "RIC " + cfg.ric + ((cfg.groups || []).length ? " +" + cfg.groups.length : "");
+  if (cfg.dap !== undefined){
+    $("dapIn").checked = !!cfg.dap;
+    renderNets();
+    $("webIn").checked = !!cfg.web;
+    $("webApIn").checked = cfg.webap !== false;
+    if (document.activeElement !== $("webUserIn")) $("webUserIn").value = cfg.webuser || "";
+    $("webPassIn").placeholder = cfg.webdef ? "board default, on its display" : cfg.webpass ? "unchanged" : "not set (8 or more characters)";
+    if (cfg.apname) $("webApHint").textContent = `The network is called ${cfg.apname}, its password is the web password; the console is then at http://192.168.4.1/. It closes after 10 minutes if nobody connects.`;
+    renderWeb(); renderWifi(); renderDots();
+    if (document.activeElement !== $("dnameIn")) $("dnameIn").value = cfg.dname || "";
+    $("dkeyIn").placeholder = cfg.dkey ? "unchanged" : "not set";
+    if (document.activeElement !== $("dsrvIn")) $("dsrvIn").value = cfg.dsrv || "";
+    renderDap();
+  }
+  // The board says whether its settings differ from what's saved (same answer for every client);
+  // older firmware doesn't, then compare with the state seen at connect.
+  if (savedCfg === null) savedCfg = cfgKey(cfg);
+  const dirty = cfg.unsaved !== undefined ? !!cfg.unsaved : cfgKey(cfg) !== savedCfg;
+  $("dirty").classList.toggle("show", dirty);
+  $("saveBtn").classList.toggle("tx", dirty);          // same amber as Transmit: "press me"
+  if (!messages.length) renderMsgs();
+}
+
+/* ---------- DAPNET ---------- */
+let dapSt = null, netSt = null;
+// known WiFi networks (from @CFG) with the one in use / being tried (from @DAP)
+function renderGroups(){
+  const g = (cfg && cfg.groups) || [], max = (cfg && cfg.gmax) || 8, ul = $("groupList");
+  ul.textContent = "";
+  $("groupCount").textContent = `${g.length} of ${max}`;
+  $("groupAdd").disabled = g.length >= max;
+  for (const n of g){
+    const li = document.createElement("li");
+    const info = document.createElement("div"); info.className = "net-info";
+    const name = document.createElement("span"); name.className = "net-name"; name.textContent = n; info.append(name);
+    const rm = document.createElement("button"); rm.type = "button"; rm.className = "btn"; rm.textContent = "Remove";
+    rm.onclick = () => send(`/group del ${n}`);
+    li.append(info, rm); ul.appendChild(li);
+  }
+}
+function renderNets(){
+  const ul = $("netList"); ul.textContent = "";
+  const nets = (cfg && cfg.wnets) || [];
+  if (!nets.length){
+    const li = document.createElement("li"); li.className = "empty-net"; li.textContent = "No networks yet.";
+    ul.appendChild(li);
+  }
+  for (const n of nets){
+    const li = document.createElement("li");
+    const name = document.createElement("span"); name.className = "net-name"; name.textContent = n.ssid; name.title = n.ssid;
+    const note = document.createElement("span"); note.className = "net-note";
+    const cur = netSt && netSt.ssid === n.ssid;
+    if (cur && netSt.ip){ note.textContent = `connected, ${netSt.wrssi} dBm`; note.classList.add("on"); }
+    else if (cur) note.textContent = "trying…";
+    else note.textContent = n.pass ? "password set" : "open";
+    const rm = document.createElement("button"); rm.type = "button"; rm.className = "btn"; rm.textContent = "Remove";
+    rm.onclick = () => send(`/wifi del ${n.ssid}`);
+    const info = document.createElement("div"); info.className = "net-info"; info.append(name, note);
+    li.append(info, rm); ul.appendChild(li);
+  }
+  const full = cfg && cfg.wmax && nets.length >= cfg.wmax;
+  $("wifiAddBtn").disabled = !!full;
+  $("wifiAddBtn").title = full ? `The board keeps up to ${cfg.wmax} networks` : "";
+  const known = nets.some(n => n.ssid === $("wssidIn").value.trim());
+  $("wifiAddBtn").textContent = known ? "Change password" : "Add";
+}
+
+// header dots: state "ok" | "wait" | "off" | null (unknown, no board); text for tooltip / screen readers
+function setDot(id, state, text){
+  const d = $(id);
+  d.className = "dot" + (state ? " " + state : "");
+  d.title = text || ""; d.setAttribute("aria-label", text || "unknown");
+}
+function renderWifi(){
+  const sum = $("wifiSum"), st = $("wifiState");
+  if (!cfg){ sum.textContent = "not connected"; st.textContent = ""; return; }
+  const nets = (cfg.wnets || []).length;
+  if (!netSt){ sum.textContent = nets ? `${nets} known` : "no networks"; st.textContent = ""; return; }
+  const n = netSt;
+  if (!n.on) sum.textContent = nets ? `${nets} known, off` : "off";
+  else if (n.ip) sum.textContent = `${n.ssid || "connected"}, ${n.wrssi} dBm`;
+  else if (n.ap) sum.textContent = `own network ${cfg.apname || ""}`;
+  else if (n.sleep) sum.textContent = "off (unused)";
+  else sum.textContent = n.scan ? "searching" : n.ssid ? `trying ${n.ssid}` : "searching";
+  const parts = [];
+  if (!n.on) parts.push(nets ? "WiFi is off: neither DAPNET nor the web console needs it right now." : "No networks yet.");
+  if (n.ip) parts.push(`Connected to ${n.ssid}, address ${n.ip}.`);
+  else if (n.on && !n.sleep) parts.push(n.ssid ? `Trying ${n.ssid}…` : nets ? "Looking for a known network…" : "Add a network to connect the board to it.");
+  if (n.ap) parts.push(`Own network ${cfg.apname || ""} is open (${n.apn || 0} device${n.apn === 1 ? "" : "s"} connected), console at http://${n.apip}/.`);
+  st.textContent = parts.join(" ");
+}
+
+function renderDots(){
+  if (!cfg){ ["dapDot", "bleDot", "webDot", "wifiDot"].forEach(i => setDot(i, null, "")); return; }
+  // WiFi: joined a known network = working; only the board's own network or searching = amber
+  if (!netSt) setDot("wifiDot", null, "");
+  else if (!netSt.on || netSt.sleep) setDot("wifiDot", "off", netSt.sleep ? "off (own network closed unused)" : "off");
+  else if (netSt.ip) setDot("wifiDot", "ok", `connected to ${netSt.ssid}`);
+  else setDot("wifiDot", "wait", netSt.ap ? "own network only" : "searching");
+  // Bluetooth: on = advertising or connected
+  setDot("bleDot", cfg.ble ? "ok" : "off",
+         cfg.ble ? (link && link.kind === "ble" ? "on, connected" : "on") : "off");
+  // DAPNET: online with slots = working; no dot until the board has reported its state
+  if (!cfg.dap) setDot("dapDot", "off", "off");
+  else if (!dapSt) setDot("dapDot", null, "");
+  else if (dapSt && dapSt.online) setDot("dapDot", "ok", "online" + (dapSt.slots ? ", slots " + dapSt.slots : ""));
+  else setDot("dapDot", "wait", dapSt ? dapSt.state : "starting");
+  // web console: server up and reachable over WiFi or the board's own network
+  const n = netSt || {};
+  if (!cfg.web) setDot("webDot", "off", "off");
+  else if (!netSt) setDot("webDot", null, "");
+  else if (!cfg.webpass) setDot("webDot", "wait", "needs a password");
+  else if (n.web && (n.ip || n.ap)) setDot("webDot", "ok", "reachable at " + [n.ip, n.ap && n.apip].filter(Boolean).join(" and "));
+  else setDot("webDot", "wait", n.sleep ? "WiFi off (own network closed unused)" : "waiting for WiFi");
+}
+
+// web console status: addresses where the board serves the page
+function renderWeb(){
+  const st = $("webState");
+  if (!cfg){ $("webSum").textContent = "not connected"; st.textContent = ""; return; }
+  if (!cfg.web){ $("webSum").textContent = "off"; st.textContent = cfg.webpass ? "Ready. Tick the box to start it." : "Set a password (8 or more characters) first."; return; }
+  if (!cfg.webpass){ $("webSum").textContent = "needs password"; st.textContent = "Set a password (8 or more characters) to start it."; return; }
+  if (!netSt){ $("webSum").textContent = "…"; st.textContent = ""; return; }
+  const n = netSt;
+  const urls = [n.ip && `http://${n.ip}/`, n.ap && `http://${n.apip}/ (own WiFi ${cfg.apname || ""})`].filter(Boolean);
+  $("webSum").textContent = n.web ? (urls.length ? (n.ip || n.apip) : "waiting for WiFi") : "starting";
+  st.textContent = "";
+  if (urls.length){
+    if (cfg.webdef) st.append(`Login ${cfg.webuser || "admin"} with the 8-digit password shown on the board's display at start. `);
+    st.append("Open ");
+    urls.forEach((u, i) => {
+      if (i) st.append(" or ");
+      const a = document.createElement("a"); const href = u.split(" ")[0];
+      a.href = href; a.textContent = u; a.target = "_blank"; a.rel = "noopener"; st.appendChild(a);
+    });
+    st.append(` · ${n.webn || 0} browser${n.webn === 1 ? "" : "s"} connected`);
+  } else if (n.sleep) st.textContent = "WiFi is off: no known network, and nobody used the board's own WiFi within 10 minutes. Add a network under WiFi, or untick and tick “Open the board's own WiFi” to reopen it.";
+  else st.textContent = "Waiting for WiFi: add a network under WiFi, or let the board open its own.";
+}
+
+function renderDap(){
+  const on = cfg && cfg.dap;
+  if (!on){
+    $("dapSum").textContent = "off";
+    const missing = cfg ? [!(cfg.wnets && cfg.wnets.length) && "a WiFi network", !cfg.dname && "transmitter name", !cfg.dkey && "auth key"].filter(Boolean) : [];
+    $("dapState").textContent = missing.length ? `Needs ${missing.join(", ")}.` + (cfg && !(cfg.wnets && cfg.wnets.length) ? " Add a network with internet under WiFi below." : "")
+                                               : "Ready. Tick the box to connect.";
+    return;
+  }
+  if (!dapSt){ $("dapSum").textContent = "on"; $("dapState").textContent = ""; return; }
+  const d = dapSt;
+  $("dapSum").textContent = d.online ? `online, slots ${d.slots || "none"}` : d.state;
+  const parts = [d.online ? "Online" : d.state.charAt(0).toUpperCase() + d.state.slice(1)];
+  const n = netSt || {};
+  if (n.ip) parts.push(`WiFi ${n.ssid || ""} ${n.ip}, ${n.wrssi} dBm`);
+  else if (n.scan) parts.push("scanning for known networks");
+  else if (n.ssid) parts.push(`trying ${n.ssid}`);
+  if (d.online) parts.push(d.slots ? `slots ${d.slots.split("").join(" ")}` : "no slots assigned yet");
+  parts.push(`${d.rx} received, ${d.tx} sent` + (d.q ? `, ${d.q} waiting` : "") + (d.drop ? `, ${d.drop} dropped` : ""));
+  $("dapState").textContent = parts.join(" · ");
+}
+
+/* ---------- beep (Web Audio) ---------- */
+// Browsers only allow sound after a click on the page, so the audio context is
+// created/resumed on the first user interaction and reused afterwards.
+let audioCtx = null;
+function unlockAudio(){
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === "suspended") audioCtx.resume();
+  } catch(e){}
+}
+document.addEventListener("pointerdown", unlockAudio, { capture:true });
+document.addEventListener("keydown", unlockAudio, { capture:true });
+// pager-style alert: three short 2.7 kHz beeps
+function pagerBeep(){
+  if (!$("beepIn").checked || !audioCtx) return;
+  const t0 = audioCtx.currentTime + 0.02;
+  for (let i = 0; i < 3; i++){
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = "square"; o.frequency.value = 2700;
+    const t = t0 + i * 0.22;
+    g.gain.setValueAtTime(0, t);
+    g.gain.linearRampToValueAtTime(0.12, t + 0.005);
+    g.gain.setValueAtTime(0.12, t + 0.12);
+    g.gain.linearRampToValueAtTime(0, t + 0.13);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t); o.stop(t + 0.14);
+  }
+}
+
+/* ---------- protocol ---------- */
+function handleLine(line){
+  if (!line.startsWith("@")){ logLine(line); return; }
+  logLine(line, "ev");
+  const sp = line.indexOf(" ");
+  const type = sp > 0 ? line.slice(1, sp) : line.slice(1);
+  let d = {};
+  try { d = sp > 0 ? JSON.parse(line.slice(sp + 1)) : {}; } catch(e){ logLine("(unparsable event)", "e"); return; }
+  switch (type){
+    case "CFG":
+      cfg = d; renderCfg();
+      if (link && !logRequested && typeof d.up === "number" && d.up < 60)
+        toast(`The board started ${d.up} s ago` + (link.kind === "usb" ? " (opening or closing the USB port can reset some boards)" : "") +
+              ". WiFi, DAPNET and other connections come back within a minute.");
+      if (link && !logRequested){
+        logRequested = true; logNew = 0; send("/log");
+        if (d.dest && document.activeElement !== $("txRic")) { $("txRic").value = d.dest; updateCount(); }
+      }
+      break;
+    case "RX": {
+      const key = d.id != null ? `${(cfg && (cfg.blename || cfg.board)) || "board"}#${d.id}` : null;
+      if (key && messages.some(m => m.key === key)) break;          // already shown
+      const err = d.bad ? `${d.bad} bad codeword${d.bad > 1 ? "s" : ""}` : "";
+      const ts = d.age == null ? null : Date.now() - d.age * 1000;
+      addMsg({dir:"rx", key, ric:d.ric, func:d.func, text:d.text, rssi:d.rssi, fixes:d.fixes, err}, ts, !!d.replay);
+      if (d.replay) logNew++;
+      else if (!d.text) pagerBeep();                 // tone-only page received
+      break;
+    }
+    case "LOGEND":
+      if (logNew) toast(`Loaded ${logNew} page${logNew > 1 ? "s" : ""} stored on the board`);
+      logNew = 0; break;
+    case "CAL": {
+      const busy = d.state === "start" || d.state === "listen" || d.state === "round";
+      $("calSyncBtn").disabled = busy; $("calBeaconBtn").disabled = busy;
+      const st = $("calStatus");
+      if (d.role === "beacon"){
+        setLink(d.state === "start" ? "tx" : "on");
+        st.textContent = d.state === "start" ? `Sending ${d.count} calibration packets…` : (d.ok ? "Calibration signal sent." : "Sending the calibration signal failed.");
+      } else if (d.state === "listen"){
+        st.textContent = `Listening for a calibration signal for up to ${d.wait} s. Start it on the reference board now.`;
+      } else if (d.state === "round"){
+        st.textContent = `Round ${d.round}: ${d.err > 0 ? "+" : ""}${d.err} Hz off, measured on ${d.n} packet${d.n > 1 ? "s" : ""}…`;
+      } else if (d.state === "done"){
+        if (d.ok){
+          st.textContent = `Matched: moved ${d.change > 0 ? "+" : ""}${d.change} Hz, ${Math.abs(d.residual)} Hz left. Save settings to keep it.`;
+          toast("Frequency matched to the other board");
+        } else {
+          st.textContent = (d.msg ? d.msg.charAt(0).toUpperCase() + d.msg.slice(1) : "Tuning failed") +
+            (d.change ? `. Moved ${d.change > 0 ? "+" : ""}${d.change} Hz so far.` : ".");
+          toast(st.textContent, true);
+        }
+      }
+      break;
+    }
+    case "RSSI":
+      if (d.on === false){ rssiSet(false, true); break; }
+      if (typeof d.dbm === "number"){
+        $("rssiVal").textContent = `${d.dbm.toFixed(1)} dBm`;
+        const pct = Math.max(0, Math.min(100, (d.dbm + 130) / 90 * 100));   // -130..-40 dBm
+        $("rssiBar").style.width = pct + "%";
+      }
+      break;
+    case "DAP":
+      dapSt = d; renderDap(); renderDots(); break;
+    case "NET":
+      netSt = d; renderDap(); renderNets(); renderWeb(); renderWifi(); renderDots(); break;
+    case "TX":
+      if (d.src === "dapnet"){                 // relayed for DAPNET: list it, nothing else
+        addMsg({dir:"tx", ric:d.ric, kind:d.kind, func:d.func, text:d.text, air:d.airtime, via:"DAPNET",
+                err: d.ok ? "" : (d.code === -5 ? "stopped by time limit" : "failed, code " + d.code)}, undefined, true);
+        break;
+      }
+      if (txPending){ clearTimeout(txPending.timer); txPending = null; }
+      setLink("on"); $("txBtn").disabled = false;
+      if (cfg && d.ric) { cfg.dest = d.ric; renderCfg(); }   // board remembers it until /save
+      addMsg({dir:"tx", ric:d.ric, kind:d.kind, text:d.text, air:d.airtime,
+              err: d.ok ? "" : (d.code === -5 ? "stopped by time limit" : "failed, code " + d.code)});
+      d.ok ? toast(`Sent to RIC ${d.ric}`) : toast(`Transmit failed (code ${d.code})`, true);
+      break;
+    case "CW":
+      setLink(d.on ? "tx" : "on"); $("cwBtn").disabled = !!d.on;
+      if (d.on) toast(`Carrier on for ${d.secs} s`);
+      break;
+    case "OK":
+      if (/saved/.test(d.msg) && cfg) { savedCfg = cfgKey(cfg); if (cfg.unsaved !== undefined) cfg.unsaved = false; renderCfg(); }
+      toast(d.msg.charAt(0).toUpperCase() + d.msg.slice(1)); break;
+    case "ERR":
+      if (txPending){ clearTimeout(txPending.timer); txPending = null; setLink("on"); $("txBtn").disabled = false; }
+      toast(d.msg || "Board reported an error", true); break;
+  }
+}
+
+async function send(cmd){
+  if (!link) { toast("Connect the board first", true); return; }
+  // don't put secrets on screen
+  const shown = cmd.replace(/^(\/wifi (?:add )?[^|]*\|).+$/i, "$1•••").replace(/^(\/dapnet key ).+$/i, "$1•••").replace(/^(\/web pass ).+$/i, "$1•••");
+  logLine("> " + shown, "out");
+  try { await link.write(cmd + "\n"); }
+  catch(e){ logLine("Send failed: " + e.message, "e"); toast("Couldn't send to the board: " + e.message, true); }
+}
+
+// text from either transport -> lines -> handleLine
+function feed(text){
+  rxBuf += text;
+  let i;
+  while ((i = rxBuf.indexOf("\n")) >= 0){
+    const line = rxBuf.slice(0, i).replace(/\r$/, ""); rxBuf = rxBuf.slice(i + 1);
+    if (line.length) handleLine(line);
+  }
+}
+
+function linkUp(kind){
+  savedCfg = null; rxBuf = ""; logRequested = false;
+  setLink("on"); $("controls").disabled = false;
+  $("connectBtn").textContent = "Disconnect"; $("connectBtn").disabled = false; $("bleBtn").hidden = true;
+  $("connectBtn").hidden = false; $("wifiBtn").hidden = true;
+  $("connectBtn").classList.add("primary");
+}
+
+/* ---------- USB (Web Serial) ---------- */
+async function connectUsb(){
+  try {
+    port = await navigator.serial.requestPort();
+    await port.open({ baudRate: 115200 });
+  } catch(e){
+    if (e.name !== "NotFoundError") toast("Couldn't open the port: " + e.message, true);
+    port = null; return;
+  }
+  // Auto-reset circuit of ESP32 boards: EN (reset) is pulled low while RTS is asserted and DTR is
+  // not. The browser opens the port with both asserted (no reset). Release RTS first, then DTR:
+  // the other order passes through "RTS only" and resets the board. (A combined setSignals call
+  // also changes DTR first, so it has to be two calls.)
+  try { await port.setSignals({ requestToSend:false }); } catch(e){}
+  try { await port.setSignals({ dataTerminalReady:false }); } catch(e){}
+  writer = port.writable.getWriter();
+  keepReading = true;
+  const enc = new TextEncoder();
+  link = { kind:"usb", write: t => writer.write(enc.encode(t)), close: () => {} };
+  linkUp("usb");
+  readLoop();
+  setTimeout(() => send("/cfg"), 1500);   // board may have just rebooted
+}
+
+async function readLoop(){
+  const dec = new TextDecoder();
+  while (port && port.readable && keepReading){
+    reader = port.readable.getReader();
+    try {
+      for (;;){
+        const { value, done } = await reader.read();
+        if (done) break;
+        feed(dec.decode(value, { stream:true }));
+      }
+    } catch(e){
+      logLine("Read error: " + e.message, "e");
+      if (e.name === "NetworkError"){ keepReading = false; }   // device unplugged
+    } finally { reader.releaseLock(); reader = null; }
+  }
+  if (port) await disconnect(true);
+}
+
+/* ---------- Bluetooth LE (Web Bluetooth, Nordic UART Service) ---------- */
+const NUS    = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
+const NUS_RX = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";   // write to board
+const NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";   // notifications from board
+
+async function connectBle(){
+  try {
+    bleDev = await navigator.bluetooth.requestDevice({
+      filters: [{ services:[NUS] }, { namePrefix:"POCSAG-" }], optionalServices:[NUS] });
+  } catch(e){
+    if (e.name !== "NotFoundError") toast("Bluetooth: " + e.message, true);
+    bleDev = null; return;
+  }
+  bleDev.addEventListener("gattserverdisconnected", () => { if (link && link.kind === "ble") disconnect(true); });
+  try {
+    toast(`Connecting to ${bleDev.name || "board"}. Enter the PIN from its display if asked.`);
+    const srv = await bleDev.gatt.connect();
+    const svc = await srv.getPrimaryService(NUS);
+    const rx = await svc.getCharacteristic(NUS_RX);
+    const tx = await svc.getCharacteristic(NUS_TX);
+    tx.addEventListener("characteristicvaluechanged", e => feed(bleDec.decode(e.target.value, { stream:true })));
+    await tx.startNotifications();
+    const enc = new TextEncoder();
+    link = {
+      kind: "ble",
+      write: async t => {                                   // 20-byte chunks fit any MTU
+        const b = enc.encode(t);
+        for (let i = 0; i < b.length; i += 20) await rx.writeValueWithResponse(b.slice(i, i + 20));
+      },
+      close: () => { try { bleDev.gatt.disconnect(); } catch(e){} }
+    };
+    linkUp("ble");
+    // The board answers only after pairing. Ask for the config until it does (pairing dialog may be open).
+    let tries = 0;
+    const poll = async () => {
+      if (!link || link.kind !== "ble" || cfg) return;
+      try { await link.write("/cfg\n"); } catch(e){}
+      if (++tries < 20) setTimeout(poll, 3000);
+      else toast("No answer over Bluetooth. Check the PIN, or use Forget paired phones over USB.", true);
+    };
+    setTimeout(poll, 1000);
+  } catch(e){
+    toast("Bluetooth connection failed: " + e.message, true);
+    try { bleDev.gatt.disconnect(); } catch(_){}
+    bleDev = null;
+  }
+}
+
+/* ---------- WiFi (WebSocket, only when this page was served by the board) ---------- */
+// The board serves this page over plain http, so Web Serial / Web Bluetooth aren't available
+// here (they need https); the page talks to the board that served it instead.
+const servedByBoard = location.protocol === "http:" && !/^(localhost|127\.)/.test(location.hostname);
+let ws = null, wsRetry = null, wsManual = false;
+
+async function connectWifi(){
+  clearTimeout(wsRetry); wsRetry = null; wsManual = false;
+  let token;
+  try {
+    const r = await fetch("/token", { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status === 401 ? "login required, reload the page" : "HTTP " + r.status);
+    token = (await r.text()).trim();
+  } catch(e){ toast("Can't reach the board: " + e.message, true); scheduleWifi(); return; }
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onopen = () => {
+    ws.send("@AUTH " + token);                  // first message: the board only listens after this
+    link = { kind: "wifi", write: async t => ws.send(t), close: () => { wsManual = true; try { ws.close(); } catch(e){} } };
+    linkUp("wifi");
+    setTimeout(() => send("/cfg"), 300);
+  };
+  ws.onmessage = e => feed(e.data);
+  ws.onclose = () => {
+    const was = link && link.kind === "wifi", manual = wsManual;   // disconnect() closes the link too
+    ws = null;
+    if (was) disconnect(!manual);
+    if (!manual) scheduleWifi();
+  };
+}
+function scheduleWifi(){
+  clearTimeout(wsRetry);
+  wsRetry = setTimeout(() => { if (!link) connectWifi(); }, 4000);
+}
+
+async function disconnect(lost){
+  keepReading = false;
+  const wasBle = link && link.kind === "ble", wasWifi = link && link.kind === "wifi";
+  if (link) { try { link.close(); } catch(e){} }
+  link = null;
+  try { if (reader) await reader.cancel(); } catch(e){}
+  try { if (writer){ writer.releaseLock(); writer = null; } } catch(e){}
+  try { if (port) await port.close(); } catch(e){}
+  port = null; bleDev = null; cfg = null;
+  if (txPending){ clearTimeout(txPending.timer); txPending = null; $("txBtn").disabled = false; }
+  setLink("off"); $("controls").disabled = true;
+  $("connectBtn").textContent = "Connect USB"; $("connectBtn").disabled = !("serial" in navigator);
+  $("bleBtn").hidden = !("bluetooth" in navigator);
+  $("connectBtn").hidden = !("serial" in navigator);
+  $("wifiBtn").hidden = !servedByBoard;
+  $("board").textContent = "No board connected";
+  $("calSum").textContent = "not connected";
+  $("dispSum").textContent = "not connected";
+  $("bleSum").textContent = "not connected";
+  dapSt = null; $("dapSum").textContent = "not connected"; $("dapState").textContent = "";
+  netSt = null; renderWeb(); renderWifi(); renderDots();
+  rssiSet(false, true);
+  $("saveBtn").classList.remove("tx");
+  if (lost) toast(wasBle ? "Bluetooth connection lost" : wasWifi ? "WiFi connection lost, reconnecting…" : "Board disconnected", true);
+  renderMsgs();
+}
+
+/* ---------- wiring ---------- */
+const hasSerial = "serial" in navigator, hasBle = "bluetooth" in navigator;
+if (!hasSerial && !hasBle && !servedByBoard) $("noSerial").classList.add("show");
+$("connectBtn").disabled = !hasSerial;
+$("connectBtn").hidden = !hasSerial && servedByBoard;
+$("bleBtn").hidden = !hasBle;
+$("wifiBtn").hidden = !servedByBoard;
+$("wifiBtn").onclick = () => connectWifi();
+if (servedByBoard) connectWifi();
+$("connectBtn").onclick = () => link ? disconnect(false) : connectUsb();
+$("bleBtn").onclick = () => connectBle();
+navigator.serial && navigator.serial.addEventListener("disconnect", e => { if (e.target === port) disconnect(true); });
+
+// same formula as the firmware: 18 preamble words + 17 words per batch, 32 bits at 1200 bps
+function airtime(ric, kind, len){
+  const sym = kind === "n" ? 4 : 7, blocks = kind === "t" ? 0 : Math.ceil(len * sym / 20);
+  const batches = Math.floor((2 * (ric & 7) + blocks + 16) / 16);
+  return (18 + 17 * batches) * 32 / ((cfg && cfg.baud) || 1200);
+}
+function updateCount(){
+  const kind = $("txKind").value, n = $("txText").value.length;
+  $("txText").disabled = kind === "t";
+  const call = cfg && cfg.call ? cfg.call : "";
+  const autoId = !!(cfg && cfg.autoid && call);
+  $("txText").placeholder = kind === "n" ? "0-9  *  U  -  ( )  space" : kind === "t" ? "Tone pages carry no text" : "Message text";
+  // what will actually go out for text pages, counting the callsign the board adds
+  const sent = kind === "a" && autoId && !$("txText").value.toUpperCase().includes(call) ? call.length + 1 + n : n;
+  const c = $("txCount"); c.textContent = `${sent} / 80`; c.classList.toggle("over", sent > 80);
+  let hint;
+  if (call === "XX9YYY" && kind === "a") hint = "XX9YYY is a placeholder. Set your own callsign under Transmitter.";
+  else if (sent > 80) hint = "Many pagers show only the first 80 characters.";
+  else if (kind !== "a") hint = call ? `Numeric and tone pages can't carry ${call}; identify the station another way.` : "";
+  else if (autoId) hint = `Sent as "${call} ${$("txText").value || "…"}".`;
+  else if (call) hint = `Include ${call} to identify the transmission.`;
+  else hint = "Set your callsign under Transmitter to identify your transmissions.";
+  $("txHint").textContent = hint;
+  const ric = parseInt($("txRic").value, 10);
+  if (cfg && ric > 0){
+    const len = kind === "a" ? sent : n;
+    const air = airtime(ric, kind, len);
+    $("txAir").textContent = cfg.txmax && air > cfg.txmax
+      ? `About ${air.toFixed(1)} s on air, longer than the ${cfg.txmax} s limit. Shorten the message or raise the limit.`
+      : `About ${air.toFixed(1)} s on air.`;
+  } else $("txAir").textContent = "";
+}
+$("txText").oninput = updateCount; $("txKind").onchange = updateCount;
+
+$("txForm").onsubmit = async e => {
+  e.preventDefault();
+  const ric = $("txRic").value.trim(), kind = $("txKind").value;
+  let text = $("txText").value.replace(/[\r\n]/g, " ");
+  if (!/^\d+$/.test(ric) || +ric < 1 || +ric > 2097151){ toast("RIC must be a number from 1 to 2097151", true); return; }
+  if (kind === "n" && !/^[0-9*U \-()]*$/.test(text)){ toast("Numeric pages allow 0-9, *, U, space, - and brackets", true); return; }
+  if (kind === "a" && !text.trim()){ toast("Type a message, or choose Tone only", true); return; }
+  if (/[^\x20-\x7e]/.test(text)){ toast("Use plain ASCII characters only", true); return; }
+  const r = String(+ric);   // drop leading zeros: the board reads the RIC as decimal anyway
+  const cmd = kind === "t" ? `/tone ${r}` : kind === "n" ? `/n ${r}:${text}` : `${r}:${text}`;
+  rememberRic(r);
+  $("txBtn").disabled = true; setLink("tx");
+  txPending = { timer: setTimeout(() => { txPending = null; $("txBtn").disabled = false; setLink("on"); toast("No answer from the board after 20 s", true); }, 20000) };
+  await send(cmd);
+  if (kind !== "t") $("txText").value = ""; updateCount();
+};
+
+document.querySelectorAll("[data-tune]").forEach(b => b.onclick = () => {
+  const v = +b.dataset.tune; send(v > 0 ? `/u ${v}` : `/d ${-v}`);
+});
+$("corrForm").onsubmit = e => { e.preventDefault(); const v = parseInt($("corrIn").value, 10); if (!isNaN(v)) send(`/c ${v}`); };
+$("cwForm").onsubmit = e => { e.preventDefault(); const s = Math.min(30, Math.max(1, parseInt($("cwSecs").value, 10) || 5)); send(`/cw ${s}`); };
+$("ricForm").onsubmit = e => {
+  e.preventDefault(); const v = $("ricIn").value.trim();
+  if (!/^\d+$/.test(v) || +v < 1 || +v > 2097151){ toast("RIC must be a number from 1 to 2097151", true); return; }
+  send(`/ric ${+v}`);
+};
+$("groupForm").onsubmit = e => {
+  e.preventDefault(); const v = $("groupIn").value.trim();
+  if (!/^\d+$/.test(v) || +v < 1 || +v > 2097151){ toast("RIC must be a number from 1 to 2097151", true); return; }
+  send(`/group add ${+v}`); $("groupIn").value = "";
+};
+$("monIn").onchange = () => send(`/mon ${$("monIn").checked ? 1 : 0}`);
+$("pwrForm").onsubmit = e => { e.preventDefault(); const v = parseInt($("pwrIn").value, 10); if (!isNaN(v)) send(`/pwr ${v}`); };
+$("ledIn").onchange = () => send(`/led ${$("ledIn").checked ? 1 : 0}`);
+$("fontIn").onchange = () => send(`/font ${$("fontIn").value}`);
+$("bleIn").onchange = () => {
+  if (!$("bleIn").checked && link && link.kind === "ble") toast("Bluetooth turned off. Reconnect over USB to turn it back on.");
+  send(`/ble ${$("bleIn").checked ? 1 : 0}`);
+};
+$("pinForm").onsubmit = e => {
+  e.preventDefault(); const v = $("pinIn").value.trim();
+  if (!/^[1-9]\d{5}$/.test(v)){ toast("The PIN needs 6 digits and can't start with 0", true); return; }
+  send(`/blepin ${v}`); $("pinIn").value = "";
+};
+$("callForm").onsubmit = e => {
+  e.preventDefault(); const v = $("callIn").value.trim().toUpperCase();
+  if (v && !/^[A-Z0-9\/]{3,10}$/.test(v)){ toast("Callsign: 3 to 10 letters, digits or /", true); return; }
+  send(`/call ${v || "-"}`);
+};
+$("autoIdIn").onchange = () => send(`/autoid ${$("autoIdIn").checked ? 1 : 0}`);
+$("forgetBtn").onclick = () => send("/bleforget");
+document.querySelectorAll(".info").forEach(i => i.addEventListener("click", e => { e.preventDefault(); i.focus(); }));
+$("dapIn").onchange = () => send(`/dapnet ${$("dapIn").checked ? 1 : 0}`);
+$("webIn").onchange = () => {
+  if (!$("webIn").checked && link && link.kind === "wifi") toast("Web console turned off. Reconnect over USB or Bluetooth to turn it back on.");
+  send(`/web ${$("webIn").checked ? 1 : 0}`);
+};
+$("webApIn").onchange = () => send(`/web ap ${$("webApIn").checked ? 1 : 0}`);
+$("webLoginForm").onsubmit = async e => {
+  e.preventDefault();
+  const u = $("webUserIn").value.trim(), p = $("webPassIn").value;
+  if (u && u !== (cfg && cfg.webuser)){
+    if (!/^[^\s:]{1,32}$/.test(u)){ toast("Login name: no spaces or colons", true); return; }
+    await send(`/web user ${u}`);
+  }
+  if (p){
+    if (p.length < 8 || p.length > 63){ toast("The password needs 8 to 63 characters", true); return; }
+    await send(`/web pass ${p}`); $("webPassIn").value = "";
+  }
+};
+$("wifiForm").onsubmit = e => {
+  e.preventDefault();
+  const ssid = $("wssidIn").value.trim(), pass = $("wpassIn").value;
+  if (!ssid){ toast("Type the network name", true); return; }
+  if (/[|\r\n]/.test(ssid)){ toast("The network name can't contain |", true); return; }
+  if (pass && pass.length < 8){ toast("WiFi passwords have at least 8 characters", true); return; }
+  send(`/wifi add ${ssid}|${pass}`); $("wssidIn").value = ""; $("wpassIn").value = ""; renderNets();
+};
+$("wssidIn").oninput = renderNets;
+$("dapForm").onsubmit = async e => {
+  e.preventDefault();
+  const name = $("dnameIn").value.trim(), key = $("dkeyIn").value.trim();
+  if (name && name !== (cfg && cfg.dname)){
+    if (!/^[A-Za-z0-9\-_\/]{3,20}$/.test(name)){ toast("Transmitter name: 3 to 20 letters or digits", true); return; }
+    await send(`/dapnet name ${name}`);
+  }
+  if (key){
+    if (/\s/.test(key)){ toast("The auth key has no spaces", true); return; }
+    await send(`/dapnet key ${key}`); $("dkeyIn").value = "";
+  }
+};
+$("dsrvForm").onsubmit = e => {
+  e.preventDefault(); const v = $("dsrvIn").value.trim();
+  if (!/^[A-Za-z0-9.\-]+(:\d{1,5})?$/.test(v)){ toast("Server as host or host:port", true); return; }
+  send(`/dapnet server ${v}`);
+};
+$("pwrMax").onclick = () => { if (cfg) send(`/pwr ${cfg.pmax}`); };
+function rssiSet(on, silent){
+  rssiOn = on;
+  clearInterval(rssiKeep); rssiKeep = null;
+  $("rssiBtn").textContent = on ? "Stop live signal" : "Show live signal";
+  if (!on){ $("rssiVal").textContent = ""; $("rssiBar").style.width = "0"; }
+  if (silent) return;
+  send(`/rssi ${on ? 1 : 0}`);
+  if (on) rssiKeep = setInterval(() => send("/rssi 1"), 60000);   // board stops after 2 min on its own
+}
+$("calSyncBtn").onclick = () => { $("calStatus").textContent = ""; send("/calsync 30"); };
+$("calBeaconBtn").onclick = () => { $("calStatus").textContent = ""; send("/calbeacon 40"); };
+$("rssiBtn").onclick = () => rssiSet(!rssiOn);
+$("calib").addEventListener("toggle", () => { if (!$("calib").open && rssiOn) rssiSet(false); });
+$("bwIn").onchange = () => send(`/bw ${$("bwIn").value}`);
+$("txmaxForm").onsubmit = e => { e.preventDefault(); const v = parseInt($("txmaxIn").value, 10); if (!isNaN(v)) send(`/txmax ${v}`); };
+$("logClearBtn").onclick = () => send("/logclear");
+$("txRic").oninput = updateCount;
+$("saveBtn").onclick = () => send("/save");
+$("clsBtn").onclick = () => send("/cls");
+$("clearMsgs").onclick = () => { messages = []; store.set("pocsag.msgs", messages); renderMsgs(); };
+$("rawForm").onsubmit = e => { e.preventDefault(); const v = $("rawIn").value.trim(); if (v){ send(v); $("rawIn").value = ""; } };
+
+$("calib").open = store.get("pocsag.calibOpen", false);
+$("bleBox").open = store.get("pocsag.bleOpen", false);
+$("bleBox").addEventListener("toggle", () => store.set("pocsag.bleOpen", $("bleBox").open));
+$("dapBox").open = store.get("pocsag.dapOpen", false);
+$("wifiBox").open = store.get("pocsag.wifiOpen", false);
+$("wifiBox").addEventListener("toggle", () => store.set("pocsag.wifiOpen", $("wifiBox").open));
+$("webBox").open = store.get("pocsag.webOpen", false);
+$("webBox").addEventListener("toggle", () => store.set("pocsag.webOpen", $("webBox").open));
+$("dapBox").addEventListener("toggle", () => store.set("pocsag.dapOpen", $("dapBox").open));
+$("beepIn").checked = store.get("pocsag.beep", true);
+$("beepIn").onchange = () => { store.set("pocsag.beep", $("beepIn").checked); if ($("beepIn").checked){ unlockAudio(); pagerBeep(); } };
+$("calib").addEventListener("toggle", () => store.set("pocsag.calibOpen", $("calib").open));
+fillRics(); updateCount(); renderMsgs(); setLink("off");
+</script>
+</body>
+</html>
