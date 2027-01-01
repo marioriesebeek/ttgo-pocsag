@@ -11,7 +11,16 @@ uitleg staat in [README-lora-pocsag.md](README-lora-pocsag.md).
 
 - **Pieper:** bij een bericht voor jou 8 seconden lang vier korte piepjes per seconde.
 - **Herinnering:** elke 5 minuten een kort piepje zolang er een ongelezen bericht is, ook na een herstart.
-- **Leesknop:** stopt het piepen en zet alle berichten op gelezen.
+- **Teller:** het scherm toont hoeveel berichten er zijn ontvangen, van welke RIC ook. Zo zie je dat de
+  ontvangst werkt. De teller begint na een druk op de knop en na een herstart weer bij 0.
+- **Berichten:** een bericht voor je eigen RIC of een groeps-RIC komt in beeld. Meerdere ongelezen
+  berichten komen om de 6 seconden een voor een voorbij, met de teller ertussen; lange berichten in
+  delen. De laatste 10 blijven bewaard, ook na een herstart. Kort na het starten staan eerst de
+  opstartregels (IP-adres, weblogin) in beeld.
+- **Automatisch bijregelen:** aan het begin van elke uitzending meet de ontvanger hoeveel de frequentie
+  afwijkt en regelt hij zichzelf bij, tot 6 kHz. De afwijking in Hz staat klein onder de teller. De laatste
+  waarde blijft bewaard voor de volgende start. Zenden gebeurt altijd op de ingestelde frequentie.
+- **Leesknop:** stopt het piepen, zet alle berichten op gelezen en zet de teller op 0.
 - **Groeps-RIC's:** maximaal 8 extra RIC's die net zo werken als je eigen RIC.
 - **Wifi:** een netwerk toevoegen of verwijderen wordt direct opgeslagen.
 
@@ -58,8 +67,10 @@ Via de webpagina van het bord of de seriele poort (115200 baud):
 |---|---|
 | `/ric N` | Eigen RIC |
 | `/group add N`, `/group del N`, `/group clear` | Groeps-RIC's beheren (direct opgeslagen) |
-| `/mon 0` of `/mon 1` | Alleen eigen berichten, of alles tonen |
+| `/mon 0` of `/mon 1` | Op de webpagina alleen eigen berichten, of alles (de laatste 20 blijven bewaard) |
+| `/test tekst` of `/test RIC:tekst` | Ontvangst van een bericht nabootsen, zendt niets uit |
 | `/c Hz` | Frequentiecorrectie |
+| `/afc`, `/afc 0`, `/afc 1` | Status van het automatisch bijregelen, uit, aan (direct opgeslagen) |
 | `/wifi add NAAM\|WACHTWOORD` | Wifi toevoegen (direct opgeslagen) |
 | `/read`, `/unread` | Alles op gelezen, status tonen |
 | `/beep`, `/beep 2` | Alarm of herinneringspiepje testen |
@@ -71,7 +82,7 @@ De ontvangstfrequentie kan per bord flink afwijken. Bij het bord waarmee dit is 
 ruim 6 kHz, en zonder die correctie kwam er geen enkel bericht door. Zet een ongemoduleerde draaggolf op
 439.9875 MHz (ongeveer -70 dBm), kies een smal filter met `/bw 5.2`, volg de signaalsterkte met `/rssi 1`
 en schuif met `/c` tot je midden tussen de twee filterflanken zit. Zet daarna het filter terug, bijvoorbeeld
-met `/bw 12.5`, en sla op met `/save`.
+met `/bw 12.5`, en sla op met `/save`. Zet het automatisch bijregelen tijdens het afregelen uit met `/afc 0`.
 
 ## Zenden
 
