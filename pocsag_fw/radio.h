@@ -37,6 +37,7 @@ template <class R> class TxGuard : public R {
   using R::R;
   volatile bool abortTx = false;
   bool aborted = false;
+  Module* module() { return R::getMod(); }
   int16_t transmitDirect(uint32_t frf = 0) override {
     if (abortTx) {
       if (!aborted) { aborted = true; R::standby(); }
@@ -58,7 +59,7 @@ class PocsagRadio {
  public:
   // freq MHz, power dBm, bw kHz (chip units, see board.h), receive filter
   int16_t begin(float freq, int8_t pwr, float bw, uint32_t ric, uint32_t mask, PageCb cb);
-  int16_t setFreq(float freq)              { freq_ = freq; chip_.standby();
+  int16_t setFreq(float freq)              { freq_ = freq; afcHz_ = 0; afcSeen_ = false; chip_.standby();
                                              int16_t s = pager_.begin(freq_, POCSAG_BAUD, POCSAG_INVERT, POCSAG_SHIFT);
                                              return s ? s : startRx(); }
   int16_t setFilter(uint32_t ric, uint32_t mask) { ric_ = ric; mask_ = mask; return restartRx(); }
@@ -75,6 +76,17 @@ class PocsagRadio {
   float   rssiNow();
   void    poll();                          // call from loop()
 
+  // ---- automatic frequency correction (SX1278 only) ----
+  // During the 1010 preamble of each transmission the chip's frequency error is averaged and the
+  // receiver moved onto the signal, in time for the page that follows. Transmitting is not affected.
+  void    setAfc(bool on)                  { afcOn_ = on; if (!on) afcHz_ = 0; afcSeen_ = false; restartRx(); }
+  void    afcStart(int32_t hz)             { afcHz_ = afcAlt_ = constrain(hz, -AFC_MAX_HZ, AFC_MAX_HZ); restartRx(); }   // value from last time
+  bool    afcOn() const                   { return afcOn_; }
+  bool    afcSeen() const                  { return afcSeen_; }   // measured since start / last change
+  int32_t afcHz() const                    { return afcHz_; }     // last signal relative to the set frequency
+  uint16_t afcRev() const                  { return afcRev_; }    // bumped on every measurement
+  int32_t afcErr() const                   { return afcErr_; }    // error found by the last measurement
+
   // ---- board-to-board frequency alignment (LoRa mode, see calEnter) ----
   // Temporarily switch the chip to LoRa: its demodulator measures the frequency error of each
   // received packet, which FSK reception can't do on both chips. calExit() restores POCSAG.
@@ -89,6 +101,10 @@ class PocsagRadio {
   int16_t startRx();
   int16_t restartRx()                      { chip_.standby(); return startRx(); }
   float freq_ = 439.9875f, bw_ = BW_DEFAULT;
+  static const int32_t AFC_MAX_HZ = 6000;  // never further than this from the set frequency
+  bool     afcOn_ = true, afcSeen_ = false;
+  int32_t  afcHz_ = 0, afcErr_ = 0, afcAlt_ = 0;
+  uint16_t afcRev_ = 0;
   int8_t pwr_ = 10;
   uint32_t ric_ = 0, mask_ = 0x1FFFFF;
   PageCb cb_ = nullptr;
@@ -111,6 +127,11 @@ class PocsagRadio {
   static void onBit();        // ISR, out of line (see onPacket below)
   static void onDecoded(uint32_t ric, uint8_t func, const char* text, bool numeric, int fixes, int bad);
   void rxBit(uint8_t b);
+  int32_t  afcSum_ = 0;
+  int16_t  afcLo_ = 0, afcHi_ = 0;
+  uint8_t  afcN_ = 0, afcRounds_ = 0;
+  uint32_t afcLast_ = 0, afcHold_ = 0, afcHeard_ = 0;
+  void afcPoll();
   void prepTx() {
     // In continuous mode the SX1278 FSK-modulates whatever is on DIO2. After RX that is a
     // floating ESP input and the deviation is 4.5 kHz -> pin it low, minimum deviation.
@@ -172,7 +193,7 @@ int16_t PocsagRadio::startRx() {
   decoder_.setFilter(ric_, mask_);
   int16_t s;
   if ((s = chip_.setRxBandwidth(bw_))) return s;  // RadioLib's FSK default would be 125 kHz
-  if ((s = chip_.setFrequency(freq_))) return s;
+  if ((s = chip_.setFrequency(freq_ + afcHz_ / 1e6f))) return s;
   if ((s = chip_.setBitRate(POCSAG_BAUD / 1000.0f))) return s;
   if ((s = chip_.setFrequencyDeviation(POCSAG_SHIFT / 1000.0f))) return s;
   pinMode(PIN_DIO2, INPUT);
@@ -238,8 +259,49 @@ int16_t PocsagRadio::carrierOn() {
 
 float PocsagRadio::rssiNow() { return chip_.getRSSI(false, true); }   // skipReceive: keep direct RX running
 
+void PocsagRadio::afcPoll() {
+  // The preamble alternates 1 and 0, so the measured error stands still (within ~400 Hz), while
+  // noise and page data make it jump by thousands. That also works when the receiver is so far off
+  // that the bits themselves are wrong.
+  static const uint8_t  SAMPLES = 10, MAX_ROUNDS = 4;
+  static const int16_t  MAX_SPREAD = 10;          // counts of 61 Hz
+  static const uint32_t LOST_MS = 1200000;        // 20 min without any signal
+  uint32_t now = millis();
+  if (now - afcLast_ < 5) return;
+  afcLast_ = now;
+  if (now - afcHeard_ > LOST_MS) {                // maybe a wrong correction: try without / with it in turn
+    afcHeard_ = now;
+    int32_t x = afcHz_; afcHz_ = x ? 0 : afcAlt_; if (x) afcAlt_ = x;
+    if (x != afcHz_) { restartRx(); return; }
+  }
+  if (now - afcHold_ > 1000) afcRounds_ = 0;
+  if (synced_ || afcRounds_ >= MAX_ROUNDS || (afcRounds_ && now - afcHold_ < 30)) { afcN_ = 0; return; }
+  Module* m = chip_.module();
+  int16_t raw = (int16_t)((m->SPIreadRegister(RADIOLIB_SX127X_REG_FEI_MSB_FSK) << 8) |
+                          m->SPIreadRegister(RADIOLIB_SX127X_REG_FEI_LSB_FSK));
+  int16_t lo = afcN_ ? min(afcLo_, raw) : raw, hi = afcN_ ? max(afcHi_, raw) : raw;
+  if (hi - lo > MAX_SPREAD) { afcN_ = 1; afcSum_ = afcLo_ = afcHi_ = raw; return; }
+  afcLo_ = lo; afcHi_ = hi;
+  afcSum_ = afcN_ ? afcSum_ + raw : raw;
+  if (++afcN_ < SAMPLES) return;
+  if (rssiNow() < -118.0f) { afcN_ = 0; return; } // nothing there
+  const float stepHz = 32e6f / 524288.0f;         // 61 Hz per count
+  afcErr_ = (int32_t)lroundf(afcSum_ * stepHz / SAMPLES);
+  afcSum_ = 0; afcN_ = 0; afcRounds_++; afcHold_ = now;
+  afcSeen_ = true; afcRev_++; afcHeard_ = now;
+  if (labs(afcErr_) < 200) return;                // close enough, leave the receiver alone
+  afcHz_ = constrain(afcHz_ + afcErr_, -AFC_MAX_HZ, AFC_MAX_HZ);
+  uint32_t frf = (uint32_t)llround(((double)freq_ * 1e6 + afcHz_) * 524288.0 / 32e6);
+  m->SPIwriteRegister(RADIOLIB_SX127X_REG_FRF_MSB, (uint8_t)(frf >> 16));
+  m->SPIwriteRegister(RADIOLIB_SX127X_REG_FRF_MID, (uint8_t)(frf >> 8));
+  m->SPIwriteRegister(RADIOLIB_SX127X_REG_FRF_LSB, (uint8_t)frf);
+  m->SPIwriteRegister(RADIOLIB_SX127X_REG_RX_CONFIG,
+                      m->SPIreadRegister(RADIOLIB_SX127X_REG_RX_CONFIG) | RADIOLIB_SX127X_RESTART_RX_WITH_PLL_LOCK);
+}
+
 void PocsagRadio::poll() {
   if (!rxOn_) return;
+  if (afcOn_) afcPoll();
   uint16_t w = wr_;
   if ((uint16_t)(w - rd_) > RING) {               // loop() was blocked too long: skip ahead
     rd_ = w - RING;

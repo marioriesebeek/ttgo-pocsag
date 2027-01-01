@@ -21,6 +21,8 @@ struct LogEntry {
   char     text[102];  // pagers rarely show more than 80 characters
 };
 
+struct InboxMsg { uint32_t ric; char text[102]; };   // unread page for us, shown on the OLED
+
 class MsgLog {
  public:
   static const uint8_t LOG_N = 20;   // ~2.5 KB blob: fits the default 20 KB NVS partition comfortably
@@ -38,7 +40,7 @@ class MsgLog {
 
   // store a page, returns the stored entry (for its id)
   const LogEntry& add(uint32_t ric, int8_t func, const char* text, int8_t numeric,
-                      int16_t fixes, int16_t bad, float rssi) {
+                      int16_t fixes, int16_t bad, float rssi, bool mine) {
     LogEntry& e = buf_[head_];
     e.id = ((uint32_t)boot_ << 16) | (seq_++ & 0xFFFF);
     e.ms = millis(); e.boot = boot_; e.ric = ric; e.func = func; e.numeric = numeric;
@@ -47,7 +49,9 @@ class MsgLog {
     strncpy(e.text, text ? text : "", sizeof e.text - 1); e.text[sizeof e.text - 1] = 0;
     head_ = (head_ + 1) % LOG_N;
     if (count_ < LOG_N) count_++;
-    dirtySince_ = millis(); dirty_ = true;
+    if (mine) saveMs_ = SAVE_MINE_MS;
+    if (mine || !dirty_) dirtySince_ = millis();
+    dirty_ = true;
     return e;
   }
 
@@ -57,15 +61,16 @@ class MsgLog {
   // seconds since reception, or -1 if it came from an earlier boot
   long ageSec(const LogEntry& e) const { return e.boot == boot_ ? (long)((millis() - e.ms) / 1000) : -1; }
 
-  void clear() { count_ = 0; head_ = 0; dirty_ = true; dirtySince_ = 0; }
+  void clear() { count_ = 0; head_ = 0; dirty_ = true; saveMs_ = 0; }
 
-  // call from loop(): writes to flash 20 s after the last change
+  // call from loop(): writes to flash 20 s after a page for us; pages for other RICs (/mon 1) come
+  // in all day, so those alone are written only once per 30 min to spare the flash
   void service() {
-    if (dirty_ && millis() - dirtySince_ > 20000) {
+    if (dirty_ && millis() - dirtySince_ >= saveMs_) {
       prefs_.putBytes("data", buf_, sizeof buf_);
       prefs_.putUChar("count", count_);
       prefs_.putUChar("head", head_);
-      dirty_ = false;
+      dirty_ = false; saveMs_ = SAVE_OTHER_MS;
     }
   }
 
@@ -76,4 +81,6 @@ class MsgLog {
   uint16_t boot_ = 0;
   uint32_t seq_ = 0, dirtySince_ = 0;
   bool dirty_ = false;
+  static const uint32_t SAVE_MINE_MS = 20000, SAVE_OTHER_MS = 1800000;
+  uint32_t saveMs_ = SAVE_OTHER_MS;
 };

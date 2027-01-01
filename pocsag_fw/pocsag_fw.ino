@@ -97,8 +97,8 @@ static int8_t groupFind(uint32_t ric) {
   return -1;
 }
 static bool isMine(uint32_t ric) { return ric == myRic || groupFind(ric) >= 0; }
-// with group RICs the decoder passes every page and onPage() drops the ones not for us
-static inline uint32_t rxMask() { return (monAll || groupN) ? 0 : 0x1FFFFF; }
+// the decoder passes every page: onPage() counts them all and drops the ones not wanted
+static inline uint32_t rxMask() { return 0; }
 
 // ---------------- status LED ----------------
 // Driven from an esp_timer (Ticker), so it keeps blinking while loop() is blocked in a transmission.
@@ -141,12 +141,14 @@ static uint8_t oledBuf[25 * 9];                // big enough for every font
 U8G2LOG oledLog;
 static bool oledOk = false;
 static uint8_t oledFont = DEFAULT_FONT;
+static bool bootLog  = true;                   // start-up lines on the OLED; afterwards the pager screen
+static bool scrDirty = true;                   // pager screen must be redrawn
 
 static void logf(const char* fmt, ...) {
   char buf[256];
   va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof(buf), fmt, ap); va_end(ap);
   out.print(buf);
-  if (oledOk) oledLog.print(buf);
+  if (oledOk && bootLog) oledLog.print(buf);
 }
 
 static void oledSetFont(uint8_t i) {           // clears the log
@@ -160,6 +162,7 @@ static void oledSetFont(uint8_t i) {           // clears the log
   oledLog.setLineHeightOffset(f.lineOff);
   oledLog.setRedrawMode(0);            // redraw on newline
   oled.clearDisplay();
+  scrDirty = true;
 }
 
 static void oledInit() {
@@ -281,7 +284,7 @@ static void emitCfg() {
   emitEvt("CFG", String(b) + bws + d + "}");
 }
 
-// ---------------- buzzer + unread reminder (own RIC only) ----------------
+// ---------------- buzzer + unread reminder (own and group RICs only) ----------------
 // Buzzer (active 5 V type, through an NPN transistor) on IO13, push button to GND on IO4.
 // IO26 can't be used: it is wired to the radio's DIO0 output on this board.
 static const uint8_t  PIN_BUZZER    = 13;       // HIGH = sound
@@ -292,9 +295,18 @@ static const uint32_t REMIND_LEN_MS = 120;
 static Ticker bzTicker;
 static volatile uint8_t  bzMode = 0;            // 0 silent, 1 alert, 2 reminder beep
 static volatile uint32_t bzAt   = 0;
-static uint16_t unreadCount = 0;                // pages for our own RIC not marked as read
+static uint16_t unreadCount = 0;                // pages for us since the button was last pressed
+static uint32_t heardCount  = 0;                // pages for any RIC since the button was last pressed (or start)
 static uint32_t remindAt    = 0;
-static Preferences unreadPrefs;                 // only "is there anything unread", survives a reboot
+// Unread pages for us, apart from the message memory that /mon 1 fills up quickly.
+// Page number k (0 = first after the button) is in slot k % INBOX_N, in flash as "m<slot>".
+static const uint8_t INBOX_N = 10;
+static InboxMsg inbox[INBOX_N];
+static uint8_t inboxCount() { return unreadCount < INBOX_N ? unreadCount : INBOX_N; }
+static const InboxMsg& inboxAt(uint8_t i) { return inbox[(unreadCount - inboxCount() + i) % INBOX_N]; }   // 0 = oldest
+static Preferences unreadPrefs;                 // unread count, survives a reboot
+static void scrNewPage();
+static void scrRead(bool any);
 
 static void bzTick() {                          // every 10 ms from a timer, keeps running if loop() blocks
   uint32_t t = millis() - bzAt;
@@ -315,19 +327,34 @@ static void unreadInit() {
   pinMode(PIN_READ_BTN, INPUT_PULLUP);
   bzTicker.attach_ms(10, bzTick);
   unreadPrefs.begin("pocsagbuz", false);
-  if (unreadPrefs.getBool("unread", false)) unreadCount = 1;
+  unreadCount = unreadPrefs.getUShort("unreadn", 0);
+  for (uint8_t i = 0; i < inboxCount(); i++) {
+    char k[6]; snprintf(k, sizeof k, "m%u", i);
+    if (unreadPrefs.getBytes(k, &inbox[i], sizeof inbox[i]) != sizeof inbox[i]) { inbox[i].ric = 0; strcpy(inbox[i].text, "?"); }
+    inbox[i].text[sizeof inbox[i].text - 1] = 0;
+  }
   remindAt = millis();
 }
-static void unreadAdd() {
-  if (unreadCount == 0) unreadPrefs.putBool("unread", true);
-  if (unreadCount < 65535) unreadCount++;
+static void unreadAdd(uint32_t ric, const char* text) {
+  const uint8_t slot = unreadCount % INBOX_N;
+  inbox[slot].ric = ric;
+  strncpy(inbox[slot].text, text, sizeof inbox[slot].text - 1);
+  inbox[slot].text[sizeof inbox[slot].text - 1] = 0;
+  char k[6]; snprintf(k, sizeof k, "m%u", slot);
+  unreadPrefs.putBytes(k, &inbox[slot], sizeof inbox[slot]);
+  if (unreadCount < 65529) unreadCount++; else unreadCount -= INBOX_N - 1;      // same slot order
+  unreadPrefs.putUShort("unreadn", unreadCount);
   remindAt = millis();
   bzStart(1);
+  scrNewPage();
 }
 static void unreadClear() {
   bzMode = 0;
-  if (unreadCount) unreadPrefs.putBool("unread", false);
+  const bool any = unreadCount > 0;
+  if (any) unreadPrefs.putUShort("unreadn", 0);
   unreadCount = 0;
+  heardCount = 0;
+  scrRead(any);
   logf("alles gelezen\n");
 }
 static void unreadService() {                   // from loop()
@@ -337,6 +364,138 @@ static void unreadService() {                   // from loop()
   bool now = digitalRead(PIN_READ_BTN) == LOW;
   if (now != raw) { raw = now; since = millis(); }
   if (raw != pressed && millis() - since >= 40) { pressed = raw; if (pressed) unreadClear(); }
+}
+
+// ---------------- pager screen ----------------
+// After the start-up lines the OLED shows the number of pages received for any RIC. Unread pages
+// for us come up one at a time (long ones in parts), with the counter after the last one.
+static const uint32_t BOOTLOG_MS = 15000;       // keep the start-up lines this long
+static const uint32_t PART_MS    = 6000;        // time per message, or per part of a long one
+static uint32_t    bootLogUntil = 0;
+static const char* splash = nullptr;            // short notice: new message / marked as read
+static uint32_t    splashAt = 0, splashMs = 0, partAt = 0;
+static uint8_t     scrMsg = 0, scrMsgs = 0, scrPart = 0, scrParts = 1;
+
+static void scrSplash(const char* s, uint32_t ms) {
+  bootLog = false; splash = s; splashAt = millis(); splashMs = ms; scrDirty = true;
+}
+static void scrNewPage() { scrMsg = 255; scrPart = 0; scrSplash("NIEUW BERICHT", 1500); }   // 255 = newest
+static void scrRead(bool any) {
+  scrMsg = scrPart = 0;
+  scrSplash(any ? "Berichten gelezen" : "Teller op 0", 2000);
+}
+
+// split at spaces where possible; returns the number of lines
+static const uint8_t WRAP_MAX = 16;
+static uint8_t wrapText(const char* s, uint8_t cols, char lines[][26]) {
+  uint8_t n = 0;
+  while (*s == ' ') s++;
+  while (*s && n < WRAP_MAX) {
+    size_t len = strlen(s), take = len;
+    if (len > cols) {
+      take = cols;
+      while (take > 0 && s[take] != ' ') take--;
+      if (take == 0) take = cols;                // one long word: cut it
+    }
+    memcpy(lines[n], s, take); lines[n][take] = 0;
+    for (char* c = lines[n]; *c; c++) if ((uint8_t)*c < 32 || (uint8_t)*c > 126) *c = ' ';
+    n++; s += take;
+    while (*s == ' ') s++;
+  }
+  return n;
+}
+
+static void drawCentered(const uint8_t* font, int y, const char* s) {
+  oled.setFont(font);
+  oled.drawStr((128 - oled.getStrWidth(s)) / 2, y, s);
+}
+
+static void drawMessage(const InboxMsg& e) {
+  static const uint8_t ROWS[] = { 6, 5, 4 }, LINE_H[] = { 8, 9, 13 }, ASC[] = { 7, 8, 10 };   // per /font
+  static char lines[WRAP_MAX][26];
+  const uint8_t f = oledFont;
+  uint8_t n = wrapText(e.text[0] ? e.text : "(toonoproep)", OLED_FONTS[f].cols, lines);
+  scrParts = n ? (n + ROWS[f] - 1) / ROWS[f] : 1;
+  if (scrPart >= scrParts) scrPart = 0;
+  char h[32];
+  oled.setFont(u8g2_font_5x7_tr);
+  snprintf(h, sizeof h, "%u/%u", scrMsg + 1, scrMsgs);
+  oled.drawStr(0, 7, h);
+  if (e.ric && e.ric != myRic) { snprintf(h, sizeof h, "groep %lu", (unsigned long)e.ric); drawCentered(u8g2_font_5x7_tr, 7, h); }
+  if (scrParts > 1) {
+    snprintf(h, sizeof h, "deel %u/%u", scrPart + 1, scrParts);
+    oled.drawStr(128 - oled.getStrWidth(h), 7, h);
+  }
+  oled.drawHLine(0, 9, 128);
+  oled.setFont(OLED_FONTS[f].font);
+  for (uint8_t r = 0; r < ROWS[f] && scrPart * ROWS[f] + r < n; r++)
+    oled.drawStr(0, 11 + ASC[f] + r * LINE_H[f], lines[scrPart * ROWS[f] + r]);
+}
+
+static void drawCount() {
+  char b[12]; snprintf(b, sizeof b, "%lu", (unsigned long)heardCount);
+  drawCentered(u8g2_font_logisoso28_tn, 32, b);
+  drawCentered(u8g2_font_6x12_tr, 47, heardCount == 1 ? "bericht ontvangen" : "berichten ontvangen");
+  char h[28];
+  if (!radio.afcOn()) strcpy(h, "bijregelen uit");
+  else if (!radio.afcSeen()) strcpy(h, "afwijking -- Hz");
+  else snprintf(h, sizeof h, "afwijking %+ld Hz", (long)radio.afcHz());
+  drawCentered(u8g2_font_5x7_tr, 62, h);
+}
+
+static void serviceScreen() {                   // from loop(); only redraws when something changed
+  if (!oledOk) return;
+  if (bootLog) {
+    if ((webLoginPending && !unreadCount) || (int32_t)(millis() - bootLogUntil) < 0) return;
+    bootLog = false; scrDirty = true; partAt = millis();
+  }
+  if (splash && millis() - splashAt >= splashMs) { splash = nullptr; scrDirty = true; partAt = millis(); }
+  if (!splash && scrMsgs && millis() - partAt >= PART_MS) {
+    partAt = millis();
+    scrDirty = true;
+    if (scrMsg < scrMsgs && scrPart + 1 < scrParts) scrPart++;
+    else { scrPart = 0; scrMsg = (scrMsg + 1) % (scrMsgs + 1); }      // scrMsg == scrMsgs: the counter
+  }
+  if (!scrDirty) return;
+  scrDirty = false;
+  scrMsgs = inboxCount();
+  if (scrMsgs && scrMsg > scrMsgs) scrMsg = scrMsgs - 1;
+  oled.clearBuffer();
+  if (splash) drawCentered(u8g2_font_6x12_tr, 36, splash);
+  else if (scrMsg < scrMsgs) drawMessage(inboxAt(scrMsg));
+  else drawCount();
+  oled.sendBuffer();
+}
+
+// frequency correction measured on a received signal: tell the consoles, refresh the counter screen
+static void afcReport() {
+  out.printf("@AFC {\"on\":%s,\"seen\":%s,\"hz\":%ld,\"err\":%ld}\n", radio.afcOn() ? "true" : "false",
+             radio.afcSeen() ? "true" : "false", (long)radio.afcHz(), (long)radio.afcErr());
+}
+// The last correction is kept in flash as the starting point after days without power. Written at
+// most once per 10 min and only after a real change.
+static int32_t afcSaved = 0;
+static void serviceAfc() {
+  static uint32_t savedAt = 0;
+  if (radio.afcOn() && radio.afcSeen() && labs(radio.afcHz() - afcSaved) > 200 &&
+      millis() - savedAt > (savedAt ? 600000UL : 20000UL)) {
+    savedAt = millis(); afcSaved = radio.afcHz(); prefs.putInt("afchz", afcSaved);
+  }
+  static uint16_t rev = 0;
+  if (radio.afcRev() == rev) return;
+  rev = radio.afcRev();
+  static int32_t shown = INT32_MAX;             // redraw only for a new value: it takes ~30 ms
+  if (shown != radio.afcHz() && scrMsg >= scrMsgs) scrDirty = true;
+  shown = radio.afcHz();
+  afcReport();
+}
+
+static void screenState() {                     // for /unread: what the OLED shows now
+  if (bootLog) out.println("screen: start-up lines");
+  else if (splash) out.printf("screen: %s\n", splash);
+  else if (scrMsg < scrMsgs)
+    out.printf("screen: message %u/%u part %u/%u: %s\n", scrMsg + 1, scrMsgs, scrPart + 1, scrParts, inboxAt(scrMsg).text);
+  else out.printf("screen: count %lu\n", (unsigned long)heardCount);
 }
 
 // ---------------- received pages ----------------
@@ -356,12 +515,14 @@ static void emitRx(const LogEntry& e, long age, bool replay) {
 
 static void onPage(const RxPage& p) {
   const bool mine = isMine(p.ric);
+  heardCount++;
+  scrDirty = true;
+  if (mine) { ledBlink(3, 300); unreadAdd(p.ric, p.text); } else ledBlink(1, 150);
   if (!mine && !monAll) return;
-  if (mine) { ledBlink(3, 300); unreadAdd(); } else ledBlink(1, 150);
   if (mine && !p.text[0]) oledFlash(5);   // tone-only page for us: flash the display
   logf("RX %lu%s\n%s\n", (unsigned long)p.ric, p.bad > 0 ? " ERR" : (p.fixes > 0 ? " fix" : ""),
        p.text[0] ? p.text : "(tone)");
-  const LogEntry& e = msgLog.add(p.ric, p.func, p.text, p.numeric, p.fixes, p.bad, p.rssi);
+  const LogEntry& e = msgLog.add(p.ric, p.func, p.text, p.numeric, p.fixes, p.bad, p.rssi, mine);
   emitRx(e, 0, false);
 }
 
@@ -371,6 +532,15 @@ static void replayLog() {
     emitRx(e, msgLog.ageSec(e), true);
   }
   emitEvt("LOGEND", "{\"n\":" + String(msgLog.count()) + "}");
+}
+
+// /test [RIC:]text: handle a page as if it had just been received (own RIC by default), nothing is sent
+static bool splitRicText(const String& s, uint32_t& ric, String& text);
+static void testPage(const String& arg) {
+  uint32_t ric = 0; String text;
+  if (!splitRicText(arg, ric, text) || !ric) { ric = myRic; text = arg; }
+  RxPage p; p.ric = ric; p.func = 3; p.text = text.c_str(); p.numeric = 0; p.fixes = 0; p.bad = 0; p.rssi = NAN;
+  onPage(p);
 }
 
 // ---------------- transmit with time limit ----------------
@@ -654,6 +824,7 @@ static void groupCommand(String arg) {
     for (uint8_t k = i; k + 1 < groupN; k++) groupRic[k] = groupRic[k + 1];
     groupN--;
   } else { emitMsg("ERR", "use /group [add N | del N | clear]"); return; }
+  scrDirty = true;
   prefs.putUChar("grpn", groupN);
   prefs.putBytes("grp", groupRic, sizeof groupRic);
   warnIf(radio.setFilter(myRic, rxMask()), "set filter");
@@ -761,6 +932,7 @@ static void help() {
     "  /f              show frequency and correction\n"
     "  /u [Hz] /d [Hz] tune up / down (default 100 Hz)\n"
     "  /c Hz           set absolute correction, e.g. /c -1250\n"
+    "  /afc 0|1        follow the frequency of received signals (saved at once); no argument = status\n"
     "  /cw [s]         unmodulated carrier for measuring (default 5 s, capped by /txmax)\n"
     "  /bw kHz         receive filter bandwidth (chip units, see /cfg bws)\n"
     "  /calbeacon [n]  send n calibration packets (base board, default 40, ~6 s)\n"
@@ -774,6 +946,7 @@ static void help() {
     "  /autoid 0|1     put the callsign in front of text pages\n"
     "  /log            replay stored received pages   /logclear  forget them\n"
     "  /read           mark own pages as read   /unread  show state   /beep [1|2]  test buzzer\n"
+    "  /test [RIC:]text  handle a page as if it was received (transmits nothing)\n"
     "  /led 0|1        status LED patterns\n"
     "  /font small|medium|large   OLED text size (or 0|1|2)\n"
     "  /ble 0|1        Bluetooth LE console   /blepin NNNNNN   /bleforget\n"
@@ -826,6 +999,10 @@ static void handleCommand(String cmd) {
     emitCfg();
   }
   else if (cmd == "/f") { logf("F %.5f\ncorr %+ld Hz\n", curFreq(), (long)corrHz); emitCfg(); }
+  else if (cmd == "/afc") {
+    if (arg.length()) { radio.setAfc(n != 0); prefs.putBool("afc", n != 0); scrDirty = true; }
+    afcReport();
+  }
   else if (cmd == "/cfg") { emitCfg(); emitDap(); emitNet(); }
   else if (cmd == "/ric" || cmd == "/mon") {
     if (cmd == "/ric") {
@@ -833,6 +1010,7 @@ static void handleCommand(String cmd) {
       myRic = (uint32_t)n;
     } else monAll = (n != 0);
     warnIf(radio.setFilter(myRic, rxMask()), "set filter");
+    scrDirty = true;
     logf("RIC %lu%s\n", (unsigned long)myRic, monAll ? " +mon" : "");
     emitCfg();
   }
@@ -866,8 +1044,9 @@ static void handleCommand(String cmd) {
   else if (cmd == "/log") { replayLog(); }
   else if (cmd == "/read") { unreadClear(); }
   else if (cmd == "/beep") { bzStart(n == 2 ? 2 : 1); }
-  else if (cmd == "/unread") { logf("unread %u, buzzer %u, button %s\n", unreadCount, bzMode, digitalRead(PIN_READ_BTN) == LOW ? "pressed" : "open"); }
-  else if (cmd == "/logclear") { msgLog.clear(); emitMsg("OK", "stored pages cleared"); }
+  else if (cmd == "/test") { testPage(arg); }
+  else if (cmd == "/unread") { logf("unread %u, received %lu, buzzer %u, button %s\n", unreadCount, (unsigned long)heardCount, bzMode, digitalRead(PIN_READ_BTN) == LOW ? "pressed" : "open"); screenState(); }
+  else if (cmd == "/logclear") { msgLog.clear(); scrDirty = true; emitMsg("OK", "stored pages cleared"); }
   else if (cmd == "/save") {
     prefs.putInt("corrHz", corrHz);
     prefs.putUInt("ric", myRic);
@@ -960,7 +1139,7 @@ static void handleCommand(String cmd) {
   else if (cmd == "/dapnet") { dapCommand(arg); }
   else if (cmd == "/web")    { webCommand(arg); }
   else if (cmd == "/cls") {
-    if (oledOk) { oledLog.print('\f'); oled.clearDisplay(); }
+    if (oledOk && bootLog) { oledLog.print('\f'); oled.clearDisplay(); }
     out.println("OLED cleared");
     emitMsg("OK", "display cleared");
   }
@@ -1025,6 +1204,8 @@ void setup() {
   }
 #endif
   check(rs, "radio init");
+  afcSaved = prefs.getInt("afchz", 0);
+  if (!prefs.getBool("afc", true)) radio.setAfc(false); else radio.afcStart(afcSaved);
 
   logf("%.4f MHz\ncorr %+ld Hz\nBW %.1f kHz\nRIC %lu%s\n", curFreq(), (long)corrHz, rxBw,
        (unsigned long)myRic, monAll ? " +mon" : "");
@@ -1044,6 +1225,7 @@ void setup() {
   out.println("Send 'RIC:message' to transmit, /help for commands.");
   emitCfg();
   ledBlink(2, 200);
+  bootLogUntil = millis() + BOOTLOG_MS;
 }
 
 void loop() {
@@ -1054,6 +1236,7 @@ void loop() {
   }
 
   radio.poll();
+  serviceAfc();
   wifi.service();
   dap.service();
   serviceDapTx();
@@ -1071,8 +1254,10 @@ void loop() {
       if (wifi.up()) logf("web %s\n", WiFi.localIP().toString().c_str());
       else if (wifi.apOn()) logf("web %s\n", WiFi.softAPIP().toString().c_str());
       logf("login %s\npw %s\n", web.user.c_str(), web.pass.c_str());
+      if (!unreadCount) bootLogUntil = millis() + BOOTLOG_MS;      // time to read it
     }
   }
+  serviceScreen();
   msgLog.service();
 
   if (Serial.available()) processLine(Serial.readStringUntil('\n'));
